@@ -851,6 +851,82 @@ fn an_open_load_that_pins_the_drain_is_walked_once() {
     assert_eq!(interp.print(four), "4");
 }
 
+/// Report and collect until `pid`, the only process, is found to hold nothing of the draining
+/// generation. Whether it was.
+fn drained_alone(interp: &mut Interp, pid: u64) -> bool {
+    for _ in 0..5_000 {
+        interp.heap.report_gen_liveness(pid);
+        interp.heap.collect(&mut [], &mut []);
+        if interp.heap.gen_drained(&[pid]) {
+            return true;
+        }
+    }
+    false
+}
+
+/// A value an open load has WRITTEN is held until the load publishes, also when a later write
+/// of the load has replaced it as the name's binding (KI-474). The frame applies its writes in
+/// order: with only its bindings counted, the generation was freed under the first write, and
+/// the publish read a freed string.
+#[test]
+fn a_write_an_open_load_has_since_replaced_pins_the_drain() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    const MAIN: u64 = 1;
+
+    interp.heap.enter_journalled_load(false);
+    interp
+        .eval_str("(def noted (str \"a string made \" \"by the load\"))")
+        .expect("stage a string in gen 0");
+    interp
+        .eval_str("(def noted 7)")
+        .expect("replace it with an atom");
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.begin_gen_drain(0);
+    interp.heap.report_gen_liveness(MAIN);
+    assert!(
+        !interp.heap.gen_drained(&[MAIN]),
+        "the first write still names a gen-0 string",
+    );
+
+    interp.heap.publish_module_load();
+    assert!(drained_alone(&mut interp, MAIN), "the load has published");
+    let seven = interp.eval_str("noted").expect("read it");
+    assert_eq!(interp.print(seven), "7");
+}
+
+/// What a load publishes while a globals snapshot is outstanding is journalled, and the
+/// restore replays it (KI-134). A cycle between the staging and the publish leaves the staged
+/// values in the draining generation, and its own pass over the journal is over by then: the
+/// journal must be given copies in the current one, or the restore binds a freed cell (KI-474).
+#[test]
+fn a_load_that_publishes_after_an_aging_journals_nothing_of_the_vacated_generation() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    const MAIN: u64 = 1;
+
+    let snapshot = interp.heap.snapshot_globals();
+    interp.heap.enter_journalled_load(false);
+    interp
+        .eval_str("(def loaded [(str \"made \" \"by the load\") (fn (x) (* x 2))])")
+        .expect("stage a vector in gen 0");
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    let epoch = interp.heap.begin_gen_drain(0);
+    interp.heap.publish_module_load();
+    assert!(drained_alone(&mut interp, MAIN), "the load has published");
+    assert!(interp.heap.free_runtime_gen(0, epoch), "free gen 0");
+
+    interp.heap.restore_globals(snapshot, None, 0);
+    let reads = interp
+        .eval_str("[(first loaded) ((nth loaded 1) 21)]")
+        .expect("read what the restore replayed");
+    assert_eq!(interp.print(reads), "[\"made by the load\" 42]");
+}
+
 /// The drain probe counts a value of the draining generation **whatever its kind**. It
 /// once followed closures, pairs, vectors and maps and passed over everything else, so a
 /// process holding only an old-generation STRING (a constant read from a global) reported
@@ -1630,4 +1706,51 @@ fn new_processes_begin_no_cycle_over_data_that_is_all_in_use() {
         )
         .expect("processes started beside live shared data");
     assert_eq!(interp.print(begun), "[600 0]");
+}
+
+/// The process that asks for a drained generation to be freed answers for itself first
+/// (ADR-1030, step 4). It reports once in 64 safepoints otherwise, and when every ask comes
+/// from a process that has not got that far, no ask ever frees anything.
+#[test]
+fn the_process_that_asks_for_the_free_answers_for_itself() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    interp.eval_str("(self)").expect("a root context");
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.begin_gen_drain(0);
+    assert_eq!(interp.heap.drain_acked_count(), 0, "nobody has reported");
+    assert!(
+        process::free_drained_gen(&interp.heap),
+        "the only process holds nothing of gen 0: the first ask frees it",
+    );
+}
+
+/// A child of a process that has reported clean starts out acknowledged (ADR-1030, step 4). It
+/// holds nothing of the draining generation, and a program that spawns one short-lived child
+/// after another would find the newest unreported at every ask.
+#[test]
+fn a_child_of_a_clean_process_starts_acknowledged() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    interp
+        .eval_str("(do (defn wait-for-stop () (receive (:stop :ok))) (self))")
+        .expect("a root context");
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.begin_gen_drain(0);
+    process::report_root_wait_liveness(&mut interp.heap);
+    let clean = interp.heap.drain_acked_count();
+    assert_eq!(clean, 1, "the root reported clean");
+    interp
+        .eval_str("(def child (spawn (wait-for-stop)))")
+        .expect("spawn");
+    assert_eq!(
+        interp.heap.drain_acked_count(),
+        clean + 1,
+        "the child counts from its first moment",
+    );
+    interp.eval_str("(send child :stop)").expect("let it go");
 }

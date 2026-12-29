@@ -3554,4 +3554,36 @@ mod data_space_tests {
             .expect("it runs");
         assert!(matches!(reads, Value::Bool(true)));
     }
+
+    /// A spawner remembers the shared copy of a value its children capture, and forgets it
+    /// when a cycle begins. After two cycles a data generation has its number back: a copy
+    /// remembered from before them names a slot of the generation that was freed, and says it
+    /// is current (KI-474).
+    #[test]
+    fn a_remembered_capture_does_not_outlive_two_cycles() {
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        let items = (0..64)
+            .map(|index| Value::Float(index as f64 * 1.5))
+            .collect();
+        let captured = interp.heap.alloc_vector(items);
+        let first = interp.heap.promote_capture(captured);
+        assert_eq!(runtime_gen_of(first), Some(RT_DATA_GEN));
+        let raw = |value: Value| value.heap_handle().map(|handle| handle.raw());
+        assert_eq!(raw(first), raw(interp.heap.promote_capture(captured)));
+        for _ in 0..2 {
+            interp.heap.advance_runtime_data();
+            let (epoch, generation) = interp.heap.drain_identity();
+            assert!(interp.heap.free_runtime_gen(generation, epoch));
+        }
+        assert_eq!(interp.heap.runtime.cur_data_gen(), RT_DATA_GEN);
+        // Whatever fills the slots next: the stale copy would now be this.
+        let other = interp.heap.alloc_vector(vec![Value::Float(-1.0); 64]);
+        interp.heap.promote_capture(other);
+        let again = interp.heap.promote_capture(captured);
+        assert!(
+            interp.heap.equal(again, captured),
+            "the capture reads as itself"
+        );
+    }
 }

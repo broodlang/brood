@@ -5752,6 +5752,9 @@ generation (ADR-1031, the section of this date). A compaction still takes the da
 compiled again once hot. It takes them along now (ADR-1031, "A full cycle keeps the compiled functions"). Found on the way: a decimal, ratio
 or bytes literal was invisible to that collector (KI-480).
 
+**2026-12-30 — native code adopted from another copy of a function read literals nobody moved (KI-481).** The change above made it easy to
+meet: a function first called by two processes at once could read another's constant after a cycle. An arm that holds shared literals keeps
+to its own native code now. Five of the shared-region leak fix's parts that had no test of their own have one.
 **2026-12-29 — a fresh nursery has a quarter to spare.** Found by a game whose longest steps grew through a race while its collections stayed at 0.8 ms. A
 minor sized the next nursery to the last one's lengths, so about every second cycle ran a little over them just before its end: the slab doubled, and one step
 copied it into pages fresh from the OS. No pause counter saw it. `Slabs::with_room_like` gives slabs of 1024 and more a quarter extra; a major's old space keeps

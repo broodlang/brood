@@ -449,7 +449,7 @@ fn jit_tier_in_frame_slow(
     // the same epoch (each kept alive by its compiler's keepalive push).
     if (code.is_null() || code == crate::jit::QUEUED)
         && ActiveBackend::may_adopt_shared_code(arm)
-        && let Some(key) = arm.share_key()
+        && let Some(key) = arm.code_share_key()
         && let Some((ptr, epoch)) = heap.jit_shared_lookup(key)
         && epoch == heap.global_epoch()
         && !ptr.is_null()
@@ -724,7 +724,7 @@ fn jit_tier_in_frame_slow(
             // branch below swaps it in with OUR (deterministic, identical) `inline_nslots`.
             // This is what lets a short parallel fan-out (`pfib`) pick up the inlined win —
             // one compile serves every process instead of each racing its own to completion.
-            if let Some(key) = arm.share_key().filter(|_| arm.inline_name.is_some())
+            if let Some(key) = arm.code_share_key().filter(|_| arm.inline_name.is_some())
                 && let Some((ptr, epoch)) = heap.jit_inline_lookup(key)
                 && epoch == heap.global_epoch()
                 && !ptr.is_null()
@@ -859,7 +859,7 @@ fn jit_tier_in_frame_slow(
             // above), so no extra guard is needed; a republish of the same `(ptr, epoch)`
             // by a peer that installed FROM the cache is idempotent. `inline_nslots` is
             // deterministic for this bytecode, so `ic` is interchangeable across processes.
-            if let Some(key) = arm.share_key() {
+            if let Some(key) = arm.code_share_key() {
                 heap.jit_inline_publish(key, ic, arm.compile_epoch.load(Acquire));
             }
             // Run the VM this activation; the next entry sizes the frame to inline_nslots
@@ -886,7 +886,7 @@ fn jit_tier_in_frame_slow(
     // share this very `CompiledArm` (`compiled_arm_for` → `shared_closures`), so there is no
     // "peer copy with `inline_installed == false`". Guard on `inline_installed`.
     if !arm.inline_installed.load(Acquire)
-        && let Some(key) = arm.share_key()
+        && let Some(key) = arm.code_share_key()
         && !arm.shared_published.load(Relaxed)
         && !arm.shared_published.swap(true, Relaxed)
     {
@@ -914,7 +914,7 @@ fn jit_tier_in_frame_slow(
             && !ActiveBackend::declines_inline_upgrade(arm)
             && arm.inline_code.load(Acquire) != crate::jit::BAILED;
         let publish_pending = !arm.inline_installed.load(Acquire)
-            && arm.share_key().is_some()
+            && arm.code_share_key().is_some()
             && !arm.shared_published.load(Relaxed);
         if !upgrade_pending && !publish_pending {
             arm.settled_code.store(code, Relaxed);

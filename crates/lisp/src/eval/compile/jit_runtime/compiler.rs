@@ -313,7 +313,7 @@ pub(crate) fn jit_compile_now(heap: &Heap, arm: &Arc<CompiledArm>, base: usize) 
     // that instead of blocking on the module lock (held across every compile) to
     // lower it again. This is the spinning-loop escape hatch: any valid native
     // pointer ends the spin.
-    if let Some(key) = arm.share_key()
+    if let Some(key) = arm.code_share_key()
         && let Some((ptr, epoch)) = heap.jit_shared_lookup(key)
         && epoch == heap.global_epoch()
         && !ptr.is_null()
@@ -593,7 +593,7 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                         arm.jit_untyped_globals
                             .load(std::sync::atomic::Ordering::Relaxed),
                     ) << 35);
-                if let Some(key) = arm.share_key() {
+                if let Some(key) = arm.code_share_key() {
                     let map = if inlined {
                         &published_inline
                     } else {
@@ -655,7 +655,7 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                                 crate::diagnostics::levers::Lever::JitCompiled,
                             );
                         }
-                        if let Some(key) = arm.share_key().filter(|_| installed) {
+                        if let Some(key) = arm.code_share_key().filter(|_| installed) {
                             let map = if inlined {
                                 &mut published_inline
                             } else {
