@@ -55,10 +55,12 @@ round, or, in one round of `rounds`, a field the record has not."
     (cond
       (< roll 0.3) ["i" "i"]
       (< roll 0.5) ["(* i 3)" "(* i 3)"]
-      (< roll 0.6) ["(* 4611686018427387904 (+ 1 (math/rem i 5)))"
-                     "(* 4611686018427387904 (+ 1 (math/rem i 5)))"]
-      else [(str "(+ 1 (rec-" (field-name index) " r))")
-             (str "(+ 1 (get m :" (field-name index) "))")])))
+      (< roll 0.6)
+        ["(* 4611686018427387904 (+ 1 (math/rem i 5)))"
+          "(* 4611686018427387904 (+ 1 (math/rem i 5)))"]
+      else
+        [(str "(+ 1 (rec-" (field-name index) " r))")
+          (str "(+ 1 (get m :" (field-name index) "))")])))
 
 (defn program (seed)
   (rng-reset seed)
@@ -70,15 +72,13 @@ round, or, in one round of `rounds`, a field the record has not."
         chosen (map (range 0 pairs) (fn (_) [(field-form fields rounds) (value-forms fields)]))
         ;; the values are worked out before anything is set, on both sides
         record-step (str "(rec-with r "
-                      (string/join
-                        (map chosen (fn ([field [value _]]) (str field " " value)))
+                      (string/join (map chosen (fn ([field [value _]]) (str field " " value)))
                         " ")
                       ")")
         model-step (str "(let ("
-                     (string/join
-                       (map (range 0 pairs)
-                         (fn (pair)
-                           (str "v" pair " " (second (second (nth chosen pair))))))
+                     (string/join (map (range 0 pairs)
+                                    (fn (pair)
+                                      (str "v" pair " " (second (second (nth chosen pair))))))
                        " ")
                      ") "
                      (fold (range 0 pairs)
@@ -113,8 +113,7 @@ round, or, in one round of `rounds`, a field the record has not."
       rounds
       ")) (catch e (str \"E:\" (error-message e)))))
 (def b (try (model-shown (model-go {"
-      (string/join
-        (map (range 0 fields) (fn (index) (str ":" (field-name index) " " (+ 1 index))))
+      (string/join (map (range 0 fields) (fn (index) (str ":" (field-name index) " " (+ 1 index))))
         " ")
       "} "
       rounds
