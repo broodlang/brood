@@ -56,7 +56,12 @@ const RECURSIVE: &str = r#"
 (when (not= answer 75025) (error "wrong answer: " answer))
 "#;
 
+/// One program at a time: tests that share a process run side by side, and each one's parked
+/// process and running code keep the others' cycles from completing.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn run(program: String) -> Result<(), String> {
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     std::thread::Builder::new()
         .stack_size(brood::process::WORKER_STACK_BYTES)
         .spawn(move || {
