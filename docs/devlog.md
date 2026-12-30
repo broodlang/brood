@@ -5818,3 +5818,7 @@ checker asks, now looks where `require` does for a dependency's module in a fold
 **2026-12-30 — ADR-1033: the collector works harder as the memory limit comes near.** A process was stopped at the soft limit for garbage a
 collection would have freed; now the nursery stays within a share of the room left, and a major is due sooner past half the limit. A queue of
 110 MB of strings runs under a limit of 256 MB, where one of 60 was stopped.
+**2026-12-30 — A review of the last week's code.** Duplicated and unused code out of the collector, the JIT's lowering, the message copier and
+the library. Two bugs came up in it: the checker dropped the declared return of an op that dispatches on several arguments when it named an
+alias or a record of the same file, since it read those before it knew the file's types; and `system/reload-defs` let go of a signature that a
+top-level call declares when the call names it inside a map.

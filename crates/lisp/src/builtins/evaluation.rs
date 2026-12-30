@@ -310,6 +310,12 @@ fn symbols_in(heap: &Heap, form: Value, found: &mut std::collections::HashSet<va
                 waiting.push(tail);
             }
             Value::Vector(vector) => waiting.extend(heap.vector(vector).iter().copied()),
+            Value::Map(entries) | Value::Set(entries) => {
+                for (key, value) in heap.map_entries(entries) {
+                    waiting.push(key);
+                    waiting.push(value);
+                }
+            }
             _ => {}
         }
     }

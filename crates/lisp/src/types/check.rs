@@ -650,19 +650,16 @@ fn check_file_passes(
         collect_file_scope(heap, &forms, &expanded, extra_required, strict, file_ns);
     ctx.set_absent_ns(absent_ns);
     let file_ns_name: Option<String> = file_ns.map(value::symbol_name);
+    install_type_vocabulary(heap, &expanded, file_ns_name.as_deref(), import_scope, out);
+    // After the vocabulary: an op's declared return may name an alias or a record.
     let joint_info = std::sync::Arc::new(protocol::build_joint_dispatch(
         heap,
         &expanded,
         Some(&visible),
     ));
-    install_type_vocabulary(
-        heap,
-        &expanded,
-        file_ns_name.as_deref(),
-        import_scope,
-        &joint_info,
-        out,
-    );
+    // The operator sugar's domains: `number` plus the records `num/*` / `compare-to`
+    // have impls for, from this file's `impl`s + the registry.
+    sigs::set_operator_domains(protocol::operator_domains(&joint_info));
     let ability_info = register_declarations(
         heap,
         &forms,

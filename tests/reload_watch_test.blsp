@@ -142,3 +142,19 @@
           "(throw \"a top-level call must not run\")\n"))
       (assert= (try (system/reload-defs f) :reloaded (catch e e)) :reloaded)
       (assert= (reflect/eval '(rwt-greet (rwt-greeter))) "after"))))
+
+;; A signature a skipped form declares was not declared again by the reload, so it stands as long
+;; as the form still names it. A name inside a map was not seen, and its signature went.
+(describe "reload-defs: a signature declared by a top-level call"
+  (test "stands when the call names it in a map"
+    (let (dir (temp-dir "brood-reload-")
+          f (path/join dir "declares.blsp")
+          source (str "(defmacro rwt-declare (types) `(sig ~(first (first types)) ~(second (first types))))\n"
+                   "(defn rwt-doubled (n) (* n 2))\n" "(rwt-declare {rwt-doubled (int -> int)})\n"))
+      (file/mkdir dir)
+      (file/spit f source)
+      (reflect/load f)
+      (assert= (reflect/declared-signature (quote rwt-doubled)) "(int -> int)")
+      (file/spit f (str source "(defn rwt-more () 1)\n"))
+      (system/reload-defs f)
+      (assert= (reflect/declared-signature (quote rwt-doubled)) "(int -> int)"))))

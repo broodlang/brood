@@ -235,7 +235,6 @@ pub(super) fn install_type_vocabulary(
     expanded: &[Value],
     file_ns_name: Option<&str>,
     mut import_scope: ImportScope,
-    joint_info: &protocol::JointDispatch,
     out: &mut Vec<Finding>,
 ) {
     annot::set_ability_types(protocol::ability_type_table(heap, expanded));
@@ -276,9 +275,6 @@ pub(super) fn install_type_vocabulary(
             }
         }
     }
-    // The operator sugar's domains: `number` plus the records `num/*` / `compare-to`
-    // have impls for, from this file's `impl`s + the registry.
-    sigs::set_operator_domains(protocol::operator_domains(joint_info));
 }
 
 /// Register the file's `(sig …)` declarations — the authoritative signatures the call

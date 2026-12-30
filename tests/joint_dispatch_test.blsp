@@ -124,6 +124,16 @@
   (each pairs
     (fn (pair) (spawn (fn () (send parent [:answer pair (combine (nth pair 0) (nth pair 1))]))))))
 
+;; The declared return was read before the file's own aliases and records were known, so one that
+;; named either was dropped and the call's type unknown.
+(describe "an op's declared return names a type of its own file"
+  (test "an alias"
+    (is (any? (checker-messages "(defmodule jt1) (type-alias amount (or int float)) (defability Add2 :dispatch [0 1] (add2 (left right) :-> amount)) (impl Add2 [:int :int] (add2 (left right) (+ left right))) (defn f () (string/upper (add2 1 2)))")
+          (fn (message) (includes? message "string/upper: argument 1 expects string")))))
+  (test "a record"
+    (is (any? (checker-messages "(defmodule jt2) (defrecord money (cents)) (defability Add3 :dispatch [0 1] (add3 (left right) :-> money)) (impl Add3 [:int :int] (add3 (left right) (money (+ left right)))) (defn f () (string/upper (add3 1 2)))")
+          (fn (message) (includes? message "string/upper: argument 1 expects string"))))))
+
 (describe "across processes"
   :isolated (test "spawned processes resolve pairs, mirrors included"
     (let (pairs [[2 3] [1 "x"] ["y" 4]])
