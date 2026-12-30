@@ -16,6 +16,14 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-492 — A request that could not be written ended its HTTP connection ✅ fixed 2026-12-30
+
+`http/request-on` hands the request to the connection's process, which wrote it out there. A CR or LF in the method, the target or a header,
+or a body that is not an iolist, raised in that process and ended it. The caller waited 90 s for an answer, and so did every later request on
+the connection, from anyone using it. Nothing unsafe was sent. The connection now answers with the error, which `request-on` raises as
+`http/request` does, and carries on. `request-on` and `close-connection` watch the connection, so one that is gone answers at once.
+Guards: "a request that cannot be written" and "a connection that is gone" in `tests/http_keepalive_test.blsp`, each red without its half.
+
 ## KI-491 — A script was warned about long after its module was found ✅ fixed 2026-12-30
 
 `brood file` checks a script before it runs it and keeps the verdict under the script's text (ADR-371). A check that loaded a module from

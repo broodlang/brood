@@ -5827,3 +5827,6 @@ top-level call declares when the call names it inside a map.
 
 **2026-12-30 — KI-491: a verdict about a module that was not found is not kept.** `brood file` replayed its "unbound symbol" warnings over a
 script that ran, once it had been started from a directory without the module.
+
+**2026-12-30 — KI-492: a request that cannot be written raises in its caller.** On a kept HTTP connection it ended the connection's process and
+left the caller waiting 90 s. `http/request-on` on a closed connection is now a failure at once.

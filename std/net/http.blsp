@@ -977,26 +977,30 @@ nothing but its close.
   (let (default (if (= (/get u :scheme) "https") 443 80))
     (if (= (/get u :port) default) (/get u :host) (str (/get u :host) ":" (/get u :port)))))
 
-(defn- http-exchange (sock u method target ropts)
-  ;; send one request on `sock` and read its response: the `read-response` map or a failure,
-  ;; whose `:request` field is `:unsent` when no byte of the request can have gone out
+(defn- http-request-text (u method target ropts)
+  ;; the request as it goes out, `[head body]`. Raises for what cannot be written: a CR or LF
+  ;; in the method, the target or a header, a body that is not an iolist.
   (let (body (bytes/append (or (/get ropts :body) ""))
         target-u (parse-url (str "http://h"
                               (if (string/starts-with? target "/") target (str "/" target))))
         headers (merge {"Host" (http-host-header u) "User-Agent" "brood" "Connection" "keep-alive"}
                   (if (= (count body) 0) {} {"Content-Length" (str (count body))})
-                  (or (/get ropts :headers) {}))
-        head (request-head method target-u headers "HTTP/1.1"))
-    ;; `tcp/send` raises only for a socket already gone, before it queues anything. Bytes it
-    ;; did queue count as sent: nothing says how many of them the server got.
-    (let (unsent (try
-                   (tcp/send sock [head body])
-                   (catch e (failure/with {:request :unsent} "http: " (error-message e)))))
-      (if (failure? unsent)
-        unsent
-        (try
-          (read-response sock #b"" method)
-          (catch e (failure "http: " (error-message e))))))))
+                  (or (/get ropts :headers) {})))
+    [(request-head method target-u headers "HTTP/1.1") body]))
+
+(defn- http-exchange (sock method text)
+  ;; send one request's `text` on `sock` and read its response: the `read-response` map or a
+  ;; failure, whose `:request` field is `:unsent` when no byte of the request can have gone out
+  ;; `tcp/send` raises only for a socket already gone, before it queues anything. Bytes it
+  ;; did queue count as sent: nothing says how many of them the server got.
+  (let (unsent (try
+                 (tcp/send sock text)
+                 (catch e (failure/with {:request :unsent} "http: " (error-message e)))))
+    (if (failure? unsent)
+      unsent
+      (try
+        (read-response sock #b"" method)
+        (catch e (failure "http: " (error-message e)))))))
 
 (defn- http-unsent-failure? (result)
   ;; Whether a request failed before any of it was written: the only one safe to send again,
@@ -1006,7 +1010,7 @@ nothing but its close.
 (defn- http-open-or-fail (u opts)
   (try (http-open u opts) (catch e (failure (error-message e)))))
 
-(defn- http-attempt (u opts sock method target ropts)
+(defn- http-attempt (u opts sock method text)
   ;; one request: on `sock` when the connection has one (once more on a fresh socket when
   ;; nothing of it was written), else on a new one — `{:sock :result}`, `:sock` the
   ;; socket to keep using (nil after a failure, which closes it) and `:result` the
@@ -1015,7 +1019,7 @@ nothing but its close.
         first-sock (if fresh? (http-open-or-fail u opts) sock)
         first-try (if (failure? first-sock)
                     first-sock
-                    (http-exchange first-sock u method target ropts)))
+                    (http-exchange first-sock method text)))
     (cond
       (failure? first-sock) {:sock nil :result first-sock}
       (and (http-unsent-failure? first-try) (not fresh?))
@@ -1024,7 +1028,7 @@ nothing but its close.
           (let (again (http-open-or-fail u opts))
             (if (failure? again)
               {:sock nil :result again}
-              (http-settle again (http-exchange again u method target ropts)))))
+              (http-settle again (http-exchange again method text)))))
       else (http-settle first-sock first-try))))
 
 (defn- http-settle (sock result)
@@ -1036,9 +1040,16 @@ nothing but its close.
 (defn- http-connection-loop (u opts sock owner-ref)
   (receive
     ([:http-request from ref method target ropts]
-      (let (outcome (http-attempt u opts sock method target ropts) result (:result outcome))
-        (send from [:http-response ref (if (failure? result) result (:response result))])
-        (http-connection-loop u opts (:sock outcome) owner-ref)))
+      ;; A request that cannot be written is its caller's bug, and raises there: raised here
+      ;; it ended the connection, under everyone using it (KI-492).
+      (let (text (try (http-request-text u method target ropts) (catch e {:raised e})))
+        (if (map? text)
+          (do
+            (send from [:http-raised ref (:raised text)])
+            (http-connection-loop u opts sock owner-ref))
+          (let (outcome (http-attempt u opts sock method text) result (:result outcome))
+            (send from [:http-response ref (if (failure? result) result (:response result))])
+            (http-connection-loop u opts (:sock outcome) owner-ref)))))
     ;; idle: the server closed (or wrote out of turn) — drop the socket, open anew next time
     ([:tcp-closed ^sock] (http-connection-loop u opts nil owner-ref))
     ([:tcp ^sock _]
@@ -1071,20 +1082,34 @@ as for `request`. `opts`: `:headers` (merged over Host, User-Agent and
 A server may close an idle connection just as a request goes out. The request is sent on a new
 one only when none of it had been written. Otherwise it comes back as a failure, whatever its
 method: the server may have acted on it, so whether to repeat it is the caller's to decide.
+A connection that is closed, or ends before it answers, is a failure at once. **Raises**, as
+`request` does and with nothing sent, for a request that cannot be written: a CR or LF in the
+method, the target or a header, or a `:body` that is not a string, bytes or iolist.
 
     (http/request-on conn \"POST\" \"/v1/items\" {:body \"{}\" :headers {\"Content-Type\" \"application/json\"}})
     ;=> the response map"
-  (let (ref (ref))
+  (let (ref (ref) watch (monitor conn))
     (send conn [:http-request (self) ref method target opts])
     (receive
-      ([:http-response ^ref resp] resp)
+      ([:http-response ^ref resp] (http-unwatch watch) resp)
+      ([:http-raised ^ref problem] (http-unwatch watch) (throw problem))
+      ([:down ^watch _ _] (failure "http: the connection is closed"))
       (after (* 3 *connection-timeout-ms*)
+        (http-unwatch watch)
         (failure "http: the connection did not answer")))))
+
+(defn- http-unwatch (watch)
+  ;; drop the monitor `watch`, and a `:down` it already delivered
+  (demonitor watch)
+  (receive ([:down ^watch _ _] nil) (after 0 nil)))
 
 (defn close-connection (conn)
   "Close the `connection` `conn` and its socket. Returns once it has.
 
     (http/close-connection (http/connection \"http://localhost:8080\"))   ;~> nil"
-  (let (ref (ref))
+  (let (ref (ref) watch (monitor conn))
     (send conn [:http-close (self) ref])
-    (receive ([:http-closed ^ref] nil) (after 5000 nil))))
+    (receive
+      ([:http-closed ^ref] (http-unwatch watch))
+      ([:down ^watch _ _] nil)
+      (after 5000 (http-unwatch watch)))))

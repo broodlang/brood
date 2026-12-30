@@ -128,10 +128,69 @@
                     {}
                     gone
                     "POST"
-                    "/pay"
-                    {}))
+                    (http/http-request-text (http/parse-url "http://127.0.0.1") "POST" "/pay" {})))
       (assert= "/pay" (body (:response (:result outcome))))
       (assert= 2 (accepted counter)))))
+
+;; Each is answered in its own process with a deadline far below the 90 s a caller used to be
+;; left waiting (KI-492).
+(defn- soon (thunk)
+  (let (me (self)
+        ref (ref)
+        _ (spawn (fn ()
+                   (send me
+                     [ref
+                       (try
+                         (let (got (thunk)) (if (failure? got) [:failed (error-message got)] got))
+                         (catch problem [:raised (error-message problem)]))]))))
+    (receive ([^ref got] got) (after 3000 :no-answer))))
+
+(describe "a request that cannot be written"
+  (test "raises where it was made, and leaves the connection as it was"
+    (let ([port counter] (start-server)
+          conn (http/connection (str "http://127.0.0.1:" port)))
+      (assert= "/first" (body (http/request-on conn "GET" "/first")))
+      (doseq ([method target opts said]
+               [["GET" "/a" {:headers {"X-A" "one\r\nX-B: two"}} "header value"]
+                 ["GET" "/a" {:headers {"X-A\n" "one"}} "header name"]
+                 ["GET" "/a\r\nX-B: two" {} "request target"]
+                 ["GET /b\n" "/a" {} "request method"]
+                 ["POST" "/a" {:body 12.5} "expected iolist"]])
+        (let (answer (soon (fn () (http/request-on conn method target opts))))
+          (assert= :raised (when (vector? answer) (first answer)))
+          (is (includes? (second answer) said))))
+      (assert= "/last" (body (http/request-on conn "GET" "/last")))
+      ;; one socket for both good ones, and none was opened for the bad
+      (assert= 1 (accepted counter))))
+  (test "does not disturb the others using the connection"
+    (let ([port _] (start-server)
+          conn (http/connection (str "http://127.0.0.1:" port))
+          me (self))
+      (doseq (index (range 40))
+        (spawn (fn ()
+                 (let (path (if (= 0 (math/mod index 4)) "/bad\r\n" (str "/" index))
+                       answer (soon (fn () (body (http/request-on conn "GET" path)))))
+                   (send me [:answered index (if (vector? answer) (first answer) answer)])))))
+      (doseq (index (range 40))
+        (receive
+          ([:answered ^index answer]
+            (assert= (if (= 0 (math/mod index 4)) :raised (str "/" index)) answer))
+          (after 6000 (is false)))))))
+
+(describe "a connection that is gone"
+  (test "answers a request with a failure at once"
+    (let ([port _] (start-server)
+          conn (http/connection (str "http://127.0.0.1:" port)))
+      (http/close-connection conn)
+      (assert= [:failed "http: the connection is closed"]
+        (soon (fn () (http/request-on conn "GET" "/"))))))
+  (test "is closed again at once, and leaves no message behind"
+    (let ([port _] (start-server)
+          conn (http/connection (str "http://127.0.0.1:" port)))
+      (assert= "/a" (body (http/request-on conn "GET" "/a")))
+      (http/close-connection conn)
+      (assert= nil (soon (fn () (http/close-connection conn))))
+      (assert= :empty (receive (other other) (after 50 :empty))))))
 
 ;; A server that writes `head`, then `piece` over and over (`times` of them, or until the
 ;; client hangs up when `times` is nil), then closes.
