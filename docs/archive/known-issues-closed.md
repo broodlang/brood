@@ -5,7 +5,7 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
-## KI-485 — A request that may have been acted on was sent again ✅ fixed 2026-12-30
+## KI-486 — A request that may have been acted on was sent again ✅ fixed 2026-12-30
 
 **Symptom.** `(http/request-on conn "POST" …)` on a connection used before: when the server took the request and closed, answered in part, or did not
 answer in time, the request went out again on a new socket, and an order or a payment could be made twice. Not reported from a program.

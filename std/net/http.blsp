@@ -1044,7 +1044,7 @@ nothing but its close.
 
 (defn- http-unsent-failure? (result)
   ;; Whether a request failed before any of it was written: the only one safe to send again,
-  ;; as the server may have acted on any other (KI-485).
+  ;; as the server may have acted on any other (KI-486).
   (and (failure? result) (= :unsent (:request (fields result)))))
 
 (defn- http-open-or-fail (u opts)
