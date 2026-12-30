@@ -572,6 +572,11 @@ pub const FLAGS: &[DebugFlag] = &[
         "`=1`: print every `ui-run` turn's Brood-side breakdown (view, draw, update in ms) — the other half of BROOD_GUI_TRACE",
     ),
     f(
+        "BROOD_GUI_GPU_MEMORY",
+        HOST,
+        "`=N`: each texture of N megabytes or more that a kernel's library makes on the window's GPU is printed with its size, levels, samples and format: what fills a card",
+    ),
+    f(
         "BROOD_GUI_GPU_TIMES",
         HOST,
         "`=draws`: the GPU device is made with timestamp queries inside a pass, where the adapter has them, so a kernel that draws on it (ADR-987) can time each of its draws",
