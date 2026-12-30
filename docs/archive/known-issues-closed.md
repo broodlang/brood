@@ -16,6 +16,22 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-487 — A function kept a number that was no longer its own ✅ fixed 2026-12-30
+
+**Symptom.** None seen: a program written to show it did not. What could happen is a function that runs another function's native code, or another process that
+takes this one's for it.
+
+**Cause.** Native code is shared between processes under the closure's number and its count of parameters. A collection of the shared region gives the
+numbers out again: a compaction at once, a cycle when the freed generation is filled. ADR-1031 moved the number of every function in the runtime's map of
+compiled ones. A function only a running frame still held was in no map: all of them at a compaction, which empties it, and at a cycle the copy of the
+process that lost a race to compile it. It kept the old number and went by it when it became hot.
+
+**Fix.** The number carries the count of relocations it is right at (`ShareKey::right_at`), and is no key at any other. A cycle moves both, for the
+functions it finds; the rest share nothing from then on, and the next call takes the shared copy.
+
+**Guard.** `a_function_the_collector_passed_by_shares_nothing` (`core/heap/gc_runtime.rs`), for a compaction and for a cycle. The first fix moved the key in
+the list of running functions; the test stayed red, as only functions that hold shared literals are in that list, and those share no native code.
+
 ## KI-486 — A request that may have been acted on was sent again ✅ fixed 2026-12-30
 
 **Symptom.** `(http/request-on conn "POST" …)` on a connection used before: when the server took the request and closed, answered in part, or did not

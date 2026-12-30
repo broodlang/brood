@@ -544,7 +544,11 @@ pub(crate) fn compile_closure_timed(heap: &Heap, id: ClosureId) -> Option<Compil
             // per process. See `CompiledArm::share_key`.
             if noptional == 0 && !has_rest && matches!(id.region(), value::RUNTIME | value::PRELUDE)
             {
-                arm.shared_as = Some(ir::ShareKey::new(id.0, nrequired as u16));
+                arm.shared_as = Some(ir::ShareKey::new(
+                    id.0,
+                    nrequired as u16,
+                    heap.code_relocations(),
+                ));
             }
             Arc::new(arm)
         });

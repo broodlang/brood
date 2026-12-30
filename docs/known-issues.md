@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-487 | **A function could be given another's native code** after a collection of the shared region, if it was running then: it went on by the number it had, which was another function's in time | ✅ **fixed** 2026-12-30, found by reading, not met in a program. Guard: `a_function_the_collector_passed_by_shares_nothing` |
 | KI-486 | **A POST on a kept-alive HTTP connection could be sent twice**: any failure on a reused socket sent the request again, also after the server had acted on it | ✅ **fixed** 2026-12-30, found by reading. Guard: `one that may have been acted on is not sent again` |
 | KI-485 | **A full graphics card ended every window**: a texture it had no room for was an error nobody caught, and wgpu panics on one, on the window's thread | ✅ **fixed** 2026-12-30, found by a game started on a full card. Guard: `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu` |
 | KI-484 | **A kept-alive HTTP connection read an endless response into memory for ever**: a body framed by the close had no size limit, nor had trailers | ✅ **fixed** 2026-12-30, found by a probe. Guard: `one that never closes stops at the size limit` |

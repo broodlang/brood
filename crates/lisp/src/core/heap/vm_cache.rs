@@ -743,7 +743,7 @@ impl Heap {
     ) {
         let mut latches = crate::core::sync::lock(&self.runtime.suspend_latches);
         for arm in arms {
-            let Some(key) = arm.share_key() else {
+            let Some(key) = arm.share_key(self.code_relocations()) else {
                 continue;
             };
             if arm
@@ -2097,7 +2097,7 @@ impl Heap {
     /// `share_key` has no other copies, and is admitted as before.
     #[cfg(feature = "jit")]
     pub(crate) fn jit_suspend_admit(&self, arm: &Arc<crate::eval::compile::CompiledArm>) -> bool {
-        let Some(key) = arm.share_key() else {
+        let Some(key) = arm.share_key(self.code_relocations()) else {
             return true;
         };
         let mut latches = crate::core::sync::lock(&self.runtime.suspend_latches);

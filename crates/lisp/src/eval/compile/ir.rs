@@ -2,6 +2,7 @@
 //! Extracted from mod.rs for navigability — imports everything from the parent module.
 
 use super::*;
+use std::sync::atomic::AtomicU32;
 
 /// A core 2-ary numeric/comparison primitive the compiler inlines (perf #1). Each
 /// maps to a Rust builtin (`%add`/`%sub`/`%mul`/`%lt`/`%le`/`%eq`); a
@@ -1009,24 +1010,28 @@ impl Default for CompiledArm {
     }
 }
 
-/// The closure and arity a [`CompiledArm`]'s native code is shared under. A cycle of the
-/// shared region that keeps the arm moves the handle ([`CompiledArm::move_share_key`]);
-/// left alone it would, once the vacated generation is filled again, be the handle of some
-/// other function, whose native code the arm would then adopt.
+/// The closure and arity a [`CompiledArm`]'s native code is shared under, and how far that
+/// is known to be right. A cycle or a compaction of the shared region gives the handle to
+/// another function in time; an arm that went by it then would adopt that function's native
+/// code, or publish its own as that function's (KI-487). So the key counts only at the
+/// relocation it was last right at: a cycle moves the keys of the arms it can reach
+/// ([`CompiledArm::move_share_key`]), and any other arm shares nothing from there on.
 pub struct ShareKey {
-    /// `ClosureId.0`, or [`Self::GONE`].
+    /// `ClosureId.0`.
     closure: AtomicU64,
+    /// The `heap.code_relocations()` the handle is right at, its low half: that keeps a
+    /// `CompiledArm` the size it was.
+    right_at: AtomicU32,
     argc: u16,
 }
 
-impl ShareKey {
-    /// The closure went with its generation: the arm shares nothing any more. No handle has
-    /// these bits (`u64::MAX` names no region).
-    const GONE: u64 = u64::MAX;
+const _: () = assert!(std::mem::size_of::<ShareKey>() == 16);
 
-    pub(crate) fn new(closure: u64, argc: u16) -> Self {
+impl ShareKey {
+    pub(crate) fn new(closure: u64, argc: u16, relocations: u64) -> Self {
         ShareKey {
             closure: AtomicU64::new(closure),
+            right_at: AtomicU32::new(relocations as u32),
             argc,
         }
     }
@@ -1110,13 +1115,18 @@ pub(crate) fn gsite_reservation(gsites: u32, sites: u32) -> u32 {
 }
 
 impl CompiledArm {
-    /// The key this arm's native code is shared under across the runtime's processes: see
-    /// the field [`Self::shared_as`].
+    /// The key this arm's native code is shared under across the runtime's processes (the
+    /// field [`Self::shared_as`]) at `relocations`, the heap's `code_relocations()`. `None`
+    /// once a relocation passed the arm by: the handle may be another function's.
     #[inline]
-    pub(crate) fn share_key(&self) -> Option<(u64, u16)> {
+    pub(crate) fn share_key(&self, relocations: u64) -> Option<(u64, u16)> {
         let key = self.shared_as.as_ref()?;
+        // The count before the handle: a mover writes them the other way round.
+        let right_at = key.right_at.load(Ordering::Acquire);
         let closure = key.closure.load(Ordering::Acquire);
-        (closure != ShareKey::GONE).then_some((closure, key.argc))
+        // A handle outside the shared region is never moved.
+        let moves = ClosureId(closure).region() == crate::core::value::RUNTIME;
+        (!moves || right_at == relocations as u32).then_some((closure, key.argc))
     }
 
     /// The key under which native code passes between copies of one function: what this arm's
@@ -1130,21 +1140,23 @@ impl CompiledArm {
     /// (KI-481). An arm with nothing to move has no such cell.
     #[cfg(feature = "jit")]
     #[inline]
-    pub(crate) fn code_share_key(&self) -> Option<(u64, u16)> {
+    pub(crate) fn code_share_key(&self, relocations: u64) -> Option<(u64, u16)> {
         if self.has_runtime_handles {
             return None;
         }
-        self.share_key()
+        self.share_key(relocations)
     }
 
-    /// Follow the closure this arm is shared under to where a cycle moved it: `moved`
-    /// answers its new handle, or `None` when the cycle did not keep it.
-    pub(crate) fn move_share_key(&self, moved: &dyn Fn(u64) -> Option<u64>) {
-        if let Some((closure, _)) = self.share_key()
+    /// Follow the closure this arm is shared under to where the relocation after `before`
+    /// takes it: `moved` answers its new handle, or `None` when the cycle did not keep it. A
+    /// key that is already behind stays so.
+    pub(crate) fn move_share_key(&self, before: u64, moved: &dyn Fn(u64) -> Option<u64>) {
+        if let Some((closure, _)) = self.share_key(before)
             && let Some(key) = &self.shared_as
+            && let Some(closure) = moved(closure)
         {
-            key.closure
-                .store(moved(closure).unwrap_or(ShareKey::GONE), Ordering::Release);
+            key.closure.store(closure, Ordering::Release);
+            key.right_at.store((before + 1) as u32, Ordering::Release);
         }
     }
 

@@ -818,12 +818,13 @@ impl Heap {
             }
         }
         let moved = |closure| forward.moved_closure(closure);
+        let before = self.code_relocations();
         let mut right = Vec::new();
         for arm in carried
             .iter()
             .flat_map(|(_, compiled)| compiled.compiled_arms())
         {
-            arm.move_share_key(&moved);
+            arm.move_share_key(before, &moved);
             #[cfg(feature = "jit")]
             if arm.move_leaf_callees(&moved) {
                 right.push(Arc::clone(arm));
@@ -857,10 +858,11 @@ impl Heap {
                 })
         });
         let same = |closure: u64| stays(closure).then_some(closure);
+        let before = self.code_relocations();
         kept.iter()
             .flat_map(|compiled| compiled.compiled_arms())
             .filter(|arm| {
-                arm.move_share_key(&same);
+                arm.move_share_key(before, &same);
                 #[cfg(feature = "jit")]
                 return arm.move_leaf_callees(&same);
                 #[cfg(not(feature = "jit"))]
@@ -1334,7 +1336,6 @@ impl Heap {
             crate::eval::compile::rewrite_arm_handles(arm, &mut |value| {
                 flush_rt_value(old, new, forward, value)
             });
-            arm.move_share_key(&|closure| forward.moved_closure(closure));
         }
     }
 
@@ -1993,15 +1994,7 @@ impl Heap {
         // which is exactly why it went unnoticed: a compaction landing on a deep process just
         // took much longer than it needed to. That is the KI-14 shape, in the sibling walk
         // that never got the fix.
-        let mut seen_arms: FastSet<*const crate::eval::compile::CompiledArm> = FastSet::default();
-        for arm in self.live_vm_arms.iter() {
-            if !seen_arms.insert(Arc::as_ptr(arm.arc())) {
-                continue;
-            }
-            crate::eval::compile::rewrite_arm_handles(arm, &mut |v| {
-                flush_rt_value(&old_code, &new, &mut forward, v)
-            });
-        }
+        self.rewrite_live_arm_handles(&old_code, &new, &mut forward);
         // 3c. Remap RUNTIME form-position keys through the same forwarding. `positions`
         // is keyed by raw pair slab index and lives off the graph, so — like
         // `declared_sigs` — a relocation strands its keys on recycled pairs; without this
@@ -3516,13 +3509,19 @@ mod data_space_tests {
         let key = crate::eval::compile::cache_key(&interp.heap, first).expect("a key");
         let compiled = interp.heap.shared_closure_lookup(key).expect("compiled");
         let arm = Arc::clone(compiled.arm_for(1).expect("its arm"));
-        assert_eq!(arm.share_key(), Some((first.0, 1)));
+        assert_eq!(
+            arm.share_key(interp.heap.code_relocations()),
+            Some((first.0, 1))
+        );
 
         assert!(interp.heap.age_runtime(), "age the code space");
         interp.heap.migrate_live_globals(old);
         let second = closure(&mut interp);
         assert_ne!(second.0, first.0, "the function moved");
-        assert_eq!(arm.share_key(), Some((second.0, 1)));
+        assert_eq!(
+            arm.share_key(interp.heap.code_relocations()),
+            Some((second.0, 1))
+        );
         let moved_key = crate::eval::compile::cache_key(&interp.heap, second).expect("a key");
         assert!(moved_key != key);
         let served = interp
@@ -3548,11 +3547,67 @@ mod data_space_tests {
         assert!(interp.heap.shared_closure_lookup(key).is_none());
         let kept = interp.heap.shared_closure_lookup(moved_key).expect("kept");
         assert!(Arc::ptr_eq(kept.arm_for(1).unwrap(), &arm));
-        assert_eq!(arm.share_key(), Some((second.0, 1)));
+        assert_eq!(
+            arm.share_key(interp.heap.code_relocations()),
+            Some((second.0, 1))
+        );
         let reads = interp
             .eval_str("(= (carried 2) (list 2 \"text\" 1.5M))")
             .expect("it runs");
         assert!(matches!(reads, Value::Bool(true)));
+    }
+
+    /// An arm that a relocation passes by shares no native code from there on: its number is
+    /// another function's in time (KI-487). A compaction passes them all by, and hands the
+    /// numbers out again at once; a cycle those it does not find in the shared map, as the
+    /// copy of one of two processes that compiled a function at once.
+    #[test]
+    fn a_function_the_collector_passed_by_shares_nothing() {
+        let running = |interp: &mut Interp| {
+            let Value::Bool(true) = interp
+                .eval_str(
+                    "(do (defn running (compact? x) (if compact? (do (%runtime-collect) x) x))
+                         (= 1 (running false 1)))",
+                )
+                .expect("the function runs")
+            else {
+                panic!("it answers what it was given")
+            };
+            let id = match interp.eval_str("running").unwrap().unpack() {
+                ValueRef::Fn(id) => id,
+                other => panic!("a function, not {other:?}"),
+            };
+            let key = crate::eval::compile::cache_key(&interp.heap, id).expect("a key");
+            let compiled = interp.heap.shared_closure_lookup(key).expect("compiled");
+            let arm = Arc::clone(compiled.arm_for(2).expect("its arm"));
+            let relocations = interp.heap.code_relocations();
+            assert_eq!(arm.share_key(relocations), Some((id.0, 2)));
+            (arm, relocations)
+        };
+
+        let mut interp = Interp::new();
+        interp.heap.set_rt_auto_collect(false);
+        for step in 0..40 {
+            interp
+                .eval_str(&format!("(defn redefined (x) (+ x {step}))"))
+                .expect("garbage ahead of the function");
+        }
+        let (arm, before) = running(&mut interp);
+        interp
+            .eval_str("(running true 1)")
+            .expect("it compacts under itself");
+        assert_eq!(interp.heap.code_relocations(), before + 1, "it ran");
+        assert_eq!(arm.share_key(before + 1), None);
+
+        let (arm, before) = running(&mut interp);
+        interp.heap.shared_closures_clear();
+        let old = interp.heap.runtime_cur_gen();
+        assert!(interp.heap.age_runtime(), "age the code space");
+        interp.heap.migrate_live_globals(old);
+        assert_eq!(interp.heap.code_relocations(), before + 1, "it ran");
+        assert_eq!(arm.share_key(before + 1), None);
+        // Nor does a later one take it up again.
+        assert_eq!(arm.share_key(before + 2), None);
     }
 
     /// A spawner remembers the shared copy of a value its children capture, and forgets it
