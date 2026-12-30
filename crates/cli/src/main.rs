@@ -367,9 +367,11 @@ fn check_one_file(interp: &mut Interp, path: &str, src: &str, for_run: bool) -> 
             } else {
                 Default::default()
             };
+            let names_outside_module = for_run
+                && brood::cli_support::run_check_names_outside_module(&interp.heap, &just_forms);
             let w = brood::types::check::check_file(&mut interp.heap, &just_forms);
             interp.heap.set_current_file(prev);
-            if for_run {
+            if for_run && !names_outside_module {
                 brood::cli_support::run_check_cache_write(
                     &interp.heap,
                     src,

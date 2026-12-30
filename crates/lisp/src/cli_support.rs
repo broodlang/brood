@@ -981,7 +981,10 @@ impl Drop for RawTermGuard {
 // `(:use foo)` found on the load-path — because that file's content is not in the key
 // and an edit to it must re-derive the verdict. `*features*` after the check names every
 // module loaded; one that is not an embedded std module declines the write, and the
-// program pays the walk it always did. `BROOD_NO_CHECK_CACHE=1` bypasses the cache both
+// program pays the walk it always did. A program that NAMES such a module is declined too
+// (`run_check_names_outside_module`): one the walk did not find loads nothing, and its verdict,
+// "unbound symbol" for each of the module's names, was replayed on every later run, from the
+// directory that has the module as well (KI-491). `BROOD_NO_CHECK_CACHE=1` bypasses the cache both
 // ways, as it does `nest check`'s.
 
 /// A cached run pre-flight: the modules the walk loaded (to replay) and its warnings.
@@ -1102,6 +1105,66 @@ pub fn run_check_referenced_modules(
         }
     }
     out
+}
+
+/// Does the program name a module that is neither its own nor in the binary? Read BEFORE the
+/// walk, which may move `forms`. Its content, and whether it is found at all, is not in the
+/// cache's key. A quoted `a/b` that is only data answers yes as well, which costs a walk.
+pub fn run_check_names_outside_module(
+    heap: &crate::core::heap::Heap,
+    forms: &[crate::core::value::Value],
+) -> bool {
+    use crate::core::value::{self, Value};
+    let own = forms.iter().find_map(|&form| {
+        let items = heap.list_to_vec(form).ok()?;
+        match (items.first()?, items.get(1)?) {
+            (Value::Sym(head), Value::Sym(name)) if crate::symbol_is!(*head, "defmodule") => {
+                Some(value::symbol_name_ref(*name))
+            }
+            _ => None,
+        }
+    });
+    let outside =
+        |module: &str| Some(module) != own && !crate::builtins::is_embedded_module(module);
+    let mut work: Vec<Value> = forms.to_vec();
+    while let Some(form) = work.pop() {
+        match form {
+            Value::Sym(symbol) => {
+                let name = value::symbol_name_ref(symbol);
+                if let Some(slash) = name.rfind('/').filter(|&slash| slash > 0)
+                    && outside(&name[..slash])
+                    && heap.env_get(heap.global(), symbol).is_none()
+                {
+                    return true;
+                }
+            }
+            Value::Pair(_) => {
+                let mut items = heap.list_to_vec(form).unwrap_or_default();
+                // `(:use editor/buffer :only [point])`: the module, whole, and no other word.
+                if let Some(Value::Keyword(head)) = items.first()
+                    && matches!(
+                        value::symbol_name_ref(*head).trim_start_matches(':'),
+                        "use" | "use-internals" | "alias" | "require"
+                    )
+                    && let Some(&Value::Sym(module)) = items.get(1)
+                {
+                    if outside(value::symbol_name_ref(module)) {
+                        return true;
+                    }
+                    items.clear();
+                }
+                work.extend(items);
+            }
+            Value::Vector(id) => work.extend(heap.vector(id).iter().copied()),
+            Value::Map(id) | Value::Set(id) => {
+                for (key, item) in heap.map_entries(id) {
+                    work.extend([key, item]);
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Record the pre-flight's verdict for `src` — unless the check loaded a module from

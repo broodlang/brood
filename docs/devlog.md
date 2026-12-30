@@ -5824,3 +5824,6 @@ alias or a record of the same file, since it read those before it knew the file'
 top-level call declares when the call names it inside a map.
 
 **2026-12-30 — KI-490: a refused socket is closed before its error is sent.** Found by a red CI run of a test that opens the same port again.
+
+**2026-12-30 — KI-491: a verdict about a module that was not found is not kept.** `brood file` replayed its "unbound symbol" warnings over a
+script that ran, once it had been started from a directory without the module.

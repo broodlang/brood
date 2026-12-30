@@ -11,6 +11,7 @@
 //! - a check that loaded a module from the LOAD-PATH writes nothing, and the verdict then
 //!   follows an edit to that module (the soundness condition — that file's content is not
 //!   in the key);
+//! - nor does one that names a module the check did not find (KI-491);
 //! - `BROOD_NO_CHECK_CACHE=1` neither reads nor writes;
 //! - `brood --check` never reads the cache: the authoritative entry point prints the walk it
 //!   just did, even with a doctored entry in place.
@@ -381,4 +382,58 @@ fn the_off_switch_neither_reads_nor_writes_and_check_never_reads() {
         stdout.contains(WARNING_LINE) && !stdout.contains("CACHED-VERDICT-MARKER"),
         "`brood --check` must print the walk it just did, never a cached verdict:\n{stdout}"
     );
+}
+
+/// KI-491: a program run where its module is NOT found, and then where it is. The first run
+/// loaded nothing from outside the binary, so its "unbound symbol" was recorded, and every later
+/// run of the same text replayed it over a program that ran.
+#[test]
+fn a_verdict_about_a_module_that_was_not_found_is_not_kept() {
+    for (tag, source) in [
+        (
+            "used",
+            "(defmodule useit (:use mymod))\n(io/puts \"said\" (hi 1))\n",
+        ),
+        // never reached on the first run, so nothing raises: the check alone names it
+        (
+            "qualified",
+            "(io/puts (if (file/exists? \"mymod.blsp\") (mymod/hi \"said\") \"said\"))\n",
+        ),
+    ] {
+        let sb = Sandbox::new(&format!("absent-{tag}"));
+        let beside = sb.dir.join("beside");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(
+            beside.join("mymod.blsp"),
+            "(defmodule mymod)\n(defn hi (x) x)\n",
+        )
+        .unwrap();
+        let prog = sb.write("useit.blsp", source);
+        let p = prog.to_str().unwrap();
+        let without = sb.brood(&sb.dir, &[p], &[]);
+        assert!(
+            without.contains("warning: "),
+            "{tag}: the missing module is not reported — the shape under test is gone:\n{without}"
+        );
+        assert!(
+            sb.entries().is_empty(),
+            "{tag}: a verdict about a missing module was kept: {:?}",
+            sb.entries()
+        );
+        let with = sb.brood(&beside, &[p], &[]);
+        assert_eq!(with, "", "{tag}: the module is there, and nothing is wrong");
+    }
+}
+
+/// And what names only its own module, or one in the binary, is kept as before.
+#[test]
+fn a_program_that_names_its_own_module_is_still_cached() {
+    let sb = Sandbox::new("own");
+    let prog = sb.write(
+        "own.blsp",
+        "(defmodule own (:use seq :only [find]))\n(defn go (x) x)\n(io/puts (own/go (find [1] int?)))\n",
+    );
+    let shown = sb.brood(&sb.dir, &[prog.to_str().unwrap()], &[]);
+    assert_eq!(shown, "");
+    assert_eq!(sb.entries().len(), 1, "one entry: {:?}", sb.entries());
 }

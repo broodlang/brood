@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-491 | **`brood file` warned "unbound symbol" about a script that ran**: a script run once where its module was not found was warned about on every later run, from the directory that has the module too | ✅ **fixed** 2026-12-30: a verdict about a module outside the binary is not kept |
 | KI-490 | **A socket the system refused still held its port when its error arrived**: `udp/open` or `tcp/listen` tried again at once could answer "address already in use" | ✅ **fixed** 2026-12-30: the socket is closed before the answer goes out |
 | KI-489 | **A program lost its own package's name when a bundled module raised while it loaded**: what it loaded afterwards went under no package | ✅ **fixed** 2026-12-30, found by reading. Guard: `a_bundled_module_that_raises_leaves_the_package_as_it_was` |
 | KI-488 | **A long fraction could hold a worker for minutes**: reducing one took the square of its length, a bit at a time, in one native call (two numbers of 80 000 digits: 2 s) | ✅ **fixed** 2026-12-30, found by measuring. Guard: `a_long_fraction_is_reduced_in_much_less_than_the_librarys_time` |

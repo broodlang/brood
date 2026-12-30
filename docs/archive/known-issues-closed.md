@@ -16,6 +16,13 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-491 — A script was warned about long after its module was found ✅ fixed 2026-12-30
+
+`brood file` checks a script before it runs it and keeps the verdict under the script's text (ADR-371). A check that loaded a module from
+outside the binary was not kept, since that file is not in the key. One that did not FIND the module loaded nothing, so its "unbound symbol"
+warnings were kept and replayed over every later run of the same text. A script that names such a module is not kept now, found or not.
+Guard: `run_check_cache::a_verdict_about_a_module_that_was_not_found_is_not_kept`, red without it. The benchmark programs are kept as before.
+
 ## KI-490 — A refused socket still held its port when its error arrived ✅ fixed 2026-12-30
 
 At the system's limit on open connections the poll refuses a new listener or UDP socket, and `tcp/listen` or `udp/open` raises (KI-452). The
