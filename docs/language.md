@@ -3535,6 +3535,10 @@ In the `math` module: `math/mod`  `math/rem`  `math/quot`  `math/floor`  `math/m
   their type (`(= 1 1.0)` is `false`); use `<`/`>` for cross-type numeric order.
   Integers compare exactly (no precision loss past 2^53), and floats compare by
   IEEE value — so `(= 0.0 -0.0)` is `true` and `(= nan nan)` is `false`.
+- **`<`, `<=`, `>`, `>=`, `math/min` and `math/max` order a float and an exact number by
+  their values**, without rounding the exact one (ADR-1034), so they agree with `compare` on
+  every pair without a NaN. The float `0.1` is a little more than a tenth, and says so:
+  `(<= 0.1 0.1M)` is `false`. `0.5` is a half exactly, and `(<= 0.5 1/2)` is `true`.
 - **`compare` is a total order over every value**, because `sort` needs one. It coerces
   across the numeric tower where `=` refuses to (`(compare 1 1.0)` is `0` while `(= 1 1.0)`
   is `false`), places NaN last, and orders collections by content: vectors and lists

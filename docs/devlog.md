@@ -5854,3 +5854,7 @@ and carried it in an `i64` register that refuses it at every entry: sixteen deop
 (1,370M or 1,590M instructions for 200,000 sends). It stays boxed now: 1,350M every time. Arithmetic over bignums costs what it did, or 0.3-0.6% less.
 
 **2026-12-30 — KI-495: a NaN no longer leaves a list of ratios unsorted.** `compare` called a ratio equal to NaN; every other number is below it.
+
+**2026-12-30 — `<` between a float and an exact number compares their values (ADR-1034).** It rounded the exact one to a float, so
+`(<= 9007199254740993 9007199254740992.0)` was `true` and `(<= 0.1 0.1M)` too; both are `false`. A break only for near-ties. Pure float code costs
+what it did, an int beside a float about 5 instructions more in a native loop, and sorting ints with floats half of what it did.

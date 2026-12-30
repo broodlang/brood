@@ -131,6 +131,9 @@ pub(crate) enum DeoptReason {
     MinMaxFirstOperand = 59,
     /// `max`/`min` dispatched by tag: the second operand is neither an int nor a float.
     MinMaxSecondOperand = 60,
+    /// A comparison of an int with a float: the int rounded onto the float as it became one,
+    /// so only their exact values order them (ADR-1034).
+    CompareRoundedTie = 61,
     /// Native recursion past the depth cap: drain the subtree on the VM.
     NativeDepthExceeded = 101,
     /// Entry hoist: a vector slot's element base was null (not a vector).
@@ -228,6 +231,7 @@ impl DeoptReason {
         DeoptReason::GlobalMissLoads,
         DeoptReason::MinMaxFirstOperand,
         DeoptReason::MinMaxSecondOperand,
+        DeoptReason::CompareRoundedTie,
         DeoptReason::NativeDepthExceeded,
         DeoptReason::HoistedSlotVectorBaseNull,
         DeoptReason::HoistedGlobalUnbound,
@@ -326,6 +330,7 @@ impl DeoptReason {
             DeoptReason::GlobalMissLoads => "global-miss-loads",
             DeoptReason::MinMaxFirstOperand => "min-max-first-operand",
             DeoptReason::MinMaxSecondOperand => "min-max-second-operand",
+            DeoptReason::CompareRoundedTie => "compare-rounded-tie",
             DeoptReason::NativeDepthExceeded => "native-depth-exceeded",
             DeoptReason::HoistedSlotVectorBaseNull => "hoisted-slot-vector-base-null",
             DeoptReason::HoistedGlobalUnbound => "hoisted-global-unbound",
@@ -448,6 +453,7 @@ mod tests {
                 | DeoptReason::GlobalMissLoads
                 | DeoptReason::MinMaxFirstOperand
                 | DeoptReason::MinMaxSecondOperand
+                | DeoptReason::CompareRoundedTie
                 | DeoptReason::NativeDepthExceeded
                 | DeoptReason::HoistedSlotVectorBaseNull
                 | DeoptReason::HoistedGlobalUnbound

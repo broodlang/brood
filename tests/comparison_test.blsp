@@ -274,3 +274,91 @@
           [:sort [5/2 nan 1/2 nan 3/2]]))
       (doseq (_ (range 8))
         (receive ([:sorted numbers] (assert= numbers (list 1/2 3/2 5/2))))))))
+
+;; ---- ADR-1034 ---------------------------------------------------------------------
+;; `<` turned an exact number into a float to compare it with one, so past 2^53 two different
+;; numbers were `<=` both ways and `<` was no order. It compares by value, as `compare` does.
+(defn exact-less (left right) (< left right))
+(defn exact-less-equal (left right) (<= left right))
+(defn exact-largest (left right) (math/max left right))
+(defn exact-smallest (left right) (math/min left right))
+;; a certain float beside an int: what native code lowers `max`/`min` for
+(defn exact-largest-scaled (left right) (math/max (* 1.0 left) right))
+(defn exact-smallest-scaled (left right) (math/min (* 1.0 left) right))
+(defn exact-below-literal (value) (< value 9007199254740993))
+(defn exact-above-literal (value) (<= 9007199254740993 value))
+(defn exact-less-in (pair) (< (nth pair 0) (nth pair 1)))
+(defn exact-less-scaled (left right) (let (scaled (* 1.0 left)) (<= right scaled)))
+
+(defn exact-warm (rounds)
+  ;; ordinary pairs, so that each of the above is native code by the time a tie reaches it
+  (when (> rounds 0)
+    (doseq (pair [[1 2.5] [2.5 1] [1.5 2.5]])
+      (exact-less (first pair) (second pair))
+      (exact-less-equal (first pair) (second pair))
+      (exact-largest (first pair) (second pair))
+      (exact-smallest (first pair) (second pair))
+      (exact-less-in pair))
+    (exact-below-literal 2.5)
+    (exact-above-literal 2.5)
+    (exact-less-scaled 2.5 1)
+    (exact-largest-scaled 2.5 1)
+    (exact-smallest-scaled 2.5 1)
+    (exact-warm (- rounds 1))))
+
+(defn exact-ties ()
+  (let (float 9007199254740992.0 above 9007199254740993 below 9007199254740991)
+    [(exact-less below float)
+      (exact-less 9007199254740992 float)
+      (exact-less float above)
+      (exact-less-equal above float)
+      (exact-less-equal float above)
+      (exact-less-equal 9007199254740992 float)
+      (exact-largest float above)
+      (exact-largest above float)
+      (exact-smallest above float)
+      (exact-smallest float above)
+      (exact-below-literal float)
+      (exact-above-literal float)
+      (exact-less-in [float above])
+      (exact-less-in [above float])
+      (exact-less-scaled float above)
+      (exact-less 9223372036854775807 9223372036854775808.0)
+      (exact-less-equal 9223372036854775808.0 9223372036854775807)
+      (exact-less-equal -9007199254740992.0 -9007199254740993)
+      (exact-less -9007199254740993 -9007199254740992.0)
+      (exact-less inf inf)
+      (exact-less-equal inf inf)
+      (exact-less-equal float float)
+      (exact-less 1 nan)
+      (exact-less-equal nan 1)
+      (exact-largest-scaled float above)
+      (exact-smallest-scaled float below)]))
+
+(def exact-answers
+  [true
+    false true false true true 9007199254740993 9007199254740993 9007199254740992.0
+    9007199254740992.0 true false true false false true false false true false true true false false
+    9007199254740993 9007199254740991])
+
+(describe "a float and an exact number are ordered by value"
+  (test "`<` and `<=` say what `compare` says, of every kind of number but a NaN"
+    (doseq (left tower)
+      (doseq (right tower)
+        (when (not (or (math/nan? left) (math/nan? right)))
+          (assert= (< left right) (= (compare left right) -1))
+          (assert= (<= left right) (not (= (compare left right) 1)))
+          (assert= (> left right) (= (compare left right) 1))))))
+  (test "a decimal and a fraction are not the float they round to"
+    (is (< 0.1M 0.1))
+    (is (not (<= 0.1 0.1M)))
+    (is (not (<= 0.1 1/10)))
+    (is (and (<= 0.5 1/2) (<= 1/2 0.5) (<= 0.5M 0.5) (<= 0.5 0.5M))))
+  (test "in interpreted and in native code"
+    (assert= (exact-ties) exact-answers)
+    (exact-warm 3000)
+    (doseq (_ (range 5)) (assert= (exact-ties) exact-answers)))
+  :isolated (test "across processes"
+    (let (parent (self))
+      (doseq (_ (range 8)) (spawn (fn () (exact-warm 500) (send parent [:ties (exact-ties)]))))
+      (doseq (_ (range 8)) (receive ([:ties answers] (assert= answers exact-answers)))))))

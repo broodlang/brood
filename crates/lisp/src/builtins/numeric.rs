@@ -807,8 +807,8 @@ fn div_by_zero() -> LispError {
 /// than testing `!= Greater`.
 ///
 /// Two integers compare directly; coercing to f64 first loses precision past 2^53
-/// (`(< 9007199254740992 9007199254740993)` would wrongly be false). `value_cmp` handles
-/// Int/BigInt exactly and the mixed int/float and BigInt/float cases. A record operand
+/// (`(< 9007199254740992 9007199254740993)` would wrongly be false). `value_cmp` orders every
+/// other pair of numbers by value too, a float beside an exact one included (ADR-1034). A record operand
 /// (a map with a truthy `__id__`) routes to the `Comparable` ability; gating on the Map
 /// *tag* keeps the record check off the numeric path.
 fn ordering(heap: &mut Heap, who: &str, a: Value, b: Value) -> Result<Option<Ordering>, LispError> {
@@ -819,7 +819,13 @@ fn ordering(heap: &mut Heap, who: &str, a: Value, b: Value) -> Result<Option<Ord
         | (_, Value::Record { .. } | Value::Opaque { .. }) => {
             Some(compare_ability_call(heap, who, a, b)?)
         }
-        _ => num_to_f64(heap, who, a)?.partial_cmp(&num_to_f64(heap, who, b)?),
+        (Value::Float(x), Value::Float(y)) => x.partial_cmp(&y),
+        // A float beside an exact number (or an operand that is no number, whose error
+        // `num_to_f64` raises): by value, so `<` and `compare` agree on every pair but a NaN's.
+        _ => {
+            let unordered = num_to_f64(heap, who, a)?.is_nan() | num_to_f64(heap, who, b)?.is_nan();
+            (!unordered).then(|| heap.value_cmp(a, b))
+        }
     })
 }
 

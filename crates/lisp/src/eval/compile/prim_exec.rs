@@ -61,7 +61,7 @@ pub(crate) fn prim_apply(op: PrimOp, x: Value, y: Value) -> Result<Option<Value>
 
 /// The float fast path of [`prim_apply`] (ADR-096): both operands `Int`/`Float`
 /// with at least one `Float` — exactly the shapes `num_bin`/`prim_lt`'s float
-/// arms handle with a plain `f64` op after an exact `i64 as f64` coercion.
+/// arms handle with a plain `f64` op after an `i64 as f64` coercion.
 /// Everything else (`BigInt` operands, structural `=` on floats, `rem`/`quot`'s
 /// numeric edges, division by zero) returns `None` so the real native owns the
 /// result and the error messages.
@@ -72,6 +72,13 @@ pub(crate) fn prim_apply_float(op: PrimOp, x: Value, y: Value) -> Option<Value> 
         (ValueRef::Float(a), ValueRef::Int(b)) => (a, b as f64),
         _ => return None,
     };
+    // An int that rounded onto the float beside it: the native orders the two by value.
+    if matches!(op, PrimOp::Lt | PrimOp::Le)
+        && !(matches!(x, Value::Float(_)) && matches!(y, Value::Float(_)))
+        && crate::core::heap::rounded_tie(a, b)
+    {
+        return None;
+    }
     Some(match op {
         PrimOp::Add => Value::float(a + b),
         PrimOp::Sub => Value::float(a - b),

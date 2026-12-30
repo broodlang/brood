@@ -71,6 +71,27 @@ fn any_exact_number_cmp(f: f64) -> Option<std::cmp::Ordering> {
     }
 }
 
+/// The least magnitude past which an `i64` may round when it becomes an `f64`.
+pub(crate) const EXACT_INT_LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
+
+/// Whether `rounded` — an integer turned into an `f64` — and `float` leave the integer's own
+/// order undecided. Rounding to the nearest `f64` never carries a number past another `f64`,
+/// so a rounded compare that finds the two apart is right; only a tie can be false, and only
+/// where integers round. The one test the interpreter and the native code both make.
+pub(crate) fn rounded_tie(rounded: f64, float: f64) -> bool {
+    rounded == float && float.abs() >= EXACT_INT_LIMIT
+}
+
+/// Order an integer against a float **exactly**, NaN last.
+fn int_cmp_float(integer: i64, float: f64) -> std::cmp::Ordering {
+    let rounded = integer as f64;
+    if rounded_tie(rounded, float) {
+        // A tie, so `float` is a whole number no larger than 2^63, which an `i128` holds.
+        return i128::from(integer).cmp(&(float as i128));
+    }
+    float_total_cmp(rounded, float)
+}
+
 /// Order a bignum against a float for `value_cmp`'s heterogeneous numeric
 /// fallback, **exactly**. A `NaN` float sorts LAST (so the bignum is `Less`), matching
 /// `float_total_cmp`; ±∞ is beyond any finite bignum. Otherwise both
@@ -990,16 +1011,10 @@ impl Heap {
             (Bool(x), Bool(y)) => x.cmp(&y),
             (Int(x), Int(y)) => x.cmp(&y),
             (Float(x), Float(y)) => float_total_cmp(x, y),
-            // `Int` vs `Float` goes through the same EXACT base-10 path the BigInt,
-            // Decimal and Ratio arms already used. It was `(x as f64)` — a lossy cast —
-            // so past 2^53 two different integers compared EQUAL:
-            // `(compare 9007199254740993 9007199254740992.0)` was 0, while `=` said false
-            // and `>` said false. Every other cross-type numeric arm was already exact;
-            // this one arm was the odd one out (KI-75).
-            (Int(x), Float(y)) => bigdecimal_cmp_float(&bigdecimal::BigDecimal::from(x), y),
-            (Float(x), Int(y)) => {
-                bigdecimal_cmp_float(&bigdecimal::BigDecimal::from(y), x).reverse()
-            }
+            // EXACT, as every cross-type numeric arm is: a bare `(x as f64)` made two different
+            // integers past 2^53 compare EQUAL to one float (KI-75).
+            (Int(x), Float(y)) => int_cmp_float(x, y),
+            (Float(x), Int(y)) => int_cmp_float(y, x).reverse(),
             // Bignums: compare by value, with the other operand promoted. A
             // BigInt is always outside the i64 range, so a BigInt vs an Int is
             // ordered by the bignum's sign (it's strictly larger/smaller in

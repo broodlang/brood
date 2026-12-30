@@ -1435,12 +1435,23 @@ fn operand_number(
 /// (two ints deopt with `FloatPairBothInt`, and the VM answers an int). A slot's number
 /// read is kept for the run, so a value used in several products — every element of a
 /// destructured matrix — is loaded and tag-checked once, not once per use.
-pub(super) fn as_f64_pair(
+///
+/// The third answer is whether either was an int, for a comparison to ask about a tie
+/// ([`deopt_on_rounded_tie`]); `None` where both are certainly floats. (Unused, by arithmetic,
+/// it is dead code that Cranelift drops.)
+fn as_f64_pair(
     b: &mut FunctionBuilder,
     oa: Op,
     ob: Op,
     f: Frame,
-) -> (cranelift_codegen::ir::Value, cranelift_codegen::ir::Value) {
+) -> (
+    cranelift_codegen::ir::Value,
+    cranelift_codegen::ir::Value,
+    Option<cranelift_codegen::ir::Value>,
+) {
+    let not_float = |b: &mut FunctionBuilder, number: NumberRead| {
+        b.ins().icmp_imm_s(IntCC::Equal, number.is_float, 0)
+    };
     let ca = classify_float_operand(b, oa, f);
     let cb = classify_float_operand(b, ob, f);
     match (ca, cb) {
@@ -1451,19 +1462,21 @@ pub(super) fn as_f64_pair(
             let dead = b.create_block();
             b.switch_to_block(dead);
             let zero = b.ins().f64const(0.0);
-            (zero, zero)
+            (zero, zero, None)
         }
-        (FOperand::Float(x), FOperand::Float(y)) => (x, y),
+        (FOperand::Float(x), FOperand::Float(y)) => (x, y, None),
         // One side is certainly a float, so the other may promote (KI-109).
         (FOperand::Float(x), right) => {
             let reason = DeoptReason::FloatPairRightNotNumber;
             let number = operand_number(b, right, f, reason);
-            (x, number.map_or(x, |read| read.value))
+            let some_int = number.map(|read| not_float(b, read));
+            (x, number.map_or(x, |read| read.value), some_int)
         }
         (left, FOperand::Float(y)) => {
             let reason = DeoptReason::FloatPairLeftNotNumber;
             let number = operand_number(b, left, f, reason);
-            (number.map_or(y, |read| read.value), y)
+            let some_int = number.map(|read| not_float(b, read));
+            (number.map_or(y, |read| read.value), y, some_int)
         }
         // Two boxed values: one test of both tags, since float code reads floats. Anything
         // else takes the reads below, off the passing path, and rejoins.
@@ -1526,7 +1539,9 @@ pub(super) fn as_f64_pair(
                     *entry = Some(number);
                 }
             }
-            (first.value, second.value)
+            let both_float = b.ins().band(first.is_float, second.is_float);
+            let some_int = b.ins().icmp_imm_s(IntCC::Equal, both_float, 0);
+            (first.value, second.value, Some(some_int))
         }
         // Neither is certainly a float: whichever proves to be one licenses the other's
         // promotion, and two ints deopt — the VM computes in ints and answers an int.
@@ -1547,7 +1562,9 @@ pub(super) fn as_f64_pair(
                 &[BlockArg::Value(deopt_reason)],
             );
             b.switch_to_block(float_arithmetic);
-            (first.value, second.value)
+            let both_float = b.ins().band(first.is_float, second.is_float);
+            let some_int = b.ins().icmp_imm_s(IntCC::Equal, both_float, 0);
+            (first.value, second.value, Some(some_int))
         }
     }
 }
@@ -2328,6 +2345,8 @@ pub(super) fn min_max(
     b.switch_to_block(float_block);
     let x_float = float_or_promoted_int(b, x_tag, x[1], f, DeoptReason::MinMaxFirstOperand, true);
     let y_float = float_or_promoted_int(b, y_tag, y[1], f, DeoptReason::MinMaxSecondOperand, true);
+    let some_int = b.ins().bor(x_int, y_int);
+    deopt_on_rounded_tie(b, x_float, y_float, Some(some_int), f);
     let replace = b.ins().fcmp(float_cc, x_float, y_float);
     b.ins().jump(done, &[BlockArg::Value(replace)]);
     b.switch_to_block(done);
@@ -2482,6 +2501,66 @@ pub(super) fn arith_dispatch(
     Some(Op::Handle(tag, payload, zero))
 }
 
+/// Leave native code where an int, read as a float for a comparison, rounded onto the float
+/// beside it: the VM orders the two by value (`rounded_tie`, the same test). `some_int` says at
+/// runtime whether either was an int; `None`, that one certainly was. A compare that finds the
+/// two apart is right as it is, so all this costs the passing path is the test for a tie.
+pub(super) fn deopt_on_rounded_tie(
+    b: &mut FunctionBuilder,
+    x: cranelift_codegen::ir::Value,
+    y: cranelift_codegen::ir::Value,
+    some_int: Option<cranelift_codegen::ir::Value>,
+    f: Frame,
+) {
+    use cranelift_codegen::ir::condcodes::FloatCC;
+    let tie = b.ins().fcmp(FloatCC::Equal, x, y);
+    let tied = b.create_block();
+    let ordered = b.create_block();
+    b.set_cold_block(tied);
+    b.ins().brif(tie, tied, &[], ordered, &[]);
+    b.switch_to_block(tied);
+    let magnitude = b.ins().fabs(y);
+    let limit = b.ins().f64const(crate::core::heap::EXACT_INT_LIMIT);
+    let rounds = b.ins().fcmp(FloatCC::GreaterThanOrEqual, magnitude, limit);
+    let undecided = match some_int {
+        Some(some_int) => b.ins().band(rounds, some_int),
+        None => rounds,
+    };
+    let deopt_reason = deopt_code(b, DeoptReason::CompareRoundedTie);
+    b.ins().brif(
+        undecided,
+        f.deopt,
+        &[BlockArg::Value(deopt_reason)],
+        ordered,
+        &[],
+    );
+    b.switch_to_block(ordered);
+}
+
+/// Float arithmetic or a float comparison on two operands of which at least one is a float
+/// ([`as_f64_pair`]). `map` orders them as for `emit_arith`.
+pub(super) fn emit_float_pair(
+    b: &mut FunctionBuilder,
+    op: PrimOp,
+    first: Op,
+    second: Op,
+    map: [u8; 2],
+    f: Frame,
+) -> Option<Op> {
+    let (first, second, some_int) = as_f64_pair(b, first, second, f);
+    if let Some(some_int) = some_int
+        && matches!(op, PrimOp::Lt | PrimOp::Le)
+    {
+        deopt_on_rounded_tie(b, first, second, Some(some_int), f);
+    }
+    let (x, y) = if map[0] == 0 {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    emit_float_arith(b, op, x, y, f.deopt)
+}
+
 /// `<` / `<=` on two operands nothing types (`Handle`s, or slots with no profile and no
 /// store's flag) — dispatched at RUNTIME by tag, the way `eq_dispatch` does `=`: both
 /// `Int` compares as ints, anything else reads both as floats (an `Int` beside a `Float`
@@ -2522,6 +2601,8 @@ pub(super) fn cmp_dispatch(
     let fa = float_or_promoted_int(b, ta, wa[1], f, DeoptReason::CompareFirstOperand, true);
     let fb = float_or_promoted_int(b, tb, wb[1], f, DeoptReason::CompareSecondOperand, true);
     let (x, y) = if map[0] == 0 { (fa, fb) } else { (fb, fa) };
+    let some_int = b.ins().bor(a_int, b_int);
+    deopt_on_rounded_tie(b, x, y, Some(some_int), f);
     let fr = match emit_float_arith(b, op, x, y, f.deopt)? {
         Op::Int(v) => v,
         _ => return super::bail("cmp-dispatch-not-a-comparison"),

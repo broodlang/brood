@@ -1726,6 +1726,7 @@ mod env_root_layout_tests {
 mod env_globals;
 mod equality;
 use equality::HashMemo;
+pub(crate) use equality::{EXACT_INT_LIMIT, rounded_tie};
 /// Side facts — what a definition RECORDS about a name rather than binds to it (ADR-320).
 mod facts;
 mod features_audit;

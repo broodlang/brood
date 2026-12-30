@@ -8,11 +8,12 @@
 use super::Op;
 use super::OrBail;
 use super::emit::{
-    DeoptReason, Frame, Funcs, NumberKind, absolute, as_f64_guarded, as_f64_pair, as_int,
-    call_handle, cmp_dispatch, deopt_code, dispatch_instead_of_guess, emit_arith, emit_dispatched,
-    emit_float_arith, eq_dispatch, handle_from_out_slot, inline_vec_ref, load_slot_int, min_max,
-    min_max_applies, number_kind, op_is_float, op_maybe_float, read_out_slot, read_words,
-    slot_untyped, storage_element, table_prim, vector_ref, vector_storage,
+    DeoptReason, Frame, Funcs, NumberKind, absolute, as_f64_guarded, as_int, call_handle,
+    cmp_dispatch, deopt_code, deopt_on_rounded_tie, dispatch_instead_of_guess, emit_arith,
+    emit_dispatched, emit_float_arith, emit_float_pair, eq_dispatch, handle_from_out_slot,
+    inline_vec_ref, load_slot_int, min_max, min_max_applies, number_kind, op_is_float,
+    op_maybe_float, read_out_slot, read_words, slot_untyped, storage_element, table_prim,
+    vector_ref, vector_storage,
 };
 use crate::core::value::jit_layout::{
     PAYLOAD_OFFSET, TAG_BOOL, TAG_FLOAT, TAG_INT, TAG_KEYWORD, TAG_PAIR, TAG_RANGE, TAG_SEQVIEW,
@@ -1126,10 +1127,7 @@ pub(super) fn emit_prim2(
         // An `Int` operand may only be PROMOTED to f64 once the OTHER operand is proven
         // float, which is the VM's own rule for when an op is float arithmetic at all —
         // hence one paired read rather than two independent ones. See KI-114.
-        let (aa, bb) = as_f64_pair(b, aa_op, bb_op, frame);
-        let x = pick(aa, bb, map[0]);
-        let y = pick(aa, bb, map[1]);
-        stack.push(emit_float_arith(b, *op, x, y, deopt)?);
+        stack.push(emit_float_pair(b, *op, aa_op, bb_op, map, frame)?);
     } else if has_float_slot
         && matches!(op, PrimOp::Add | PrimOp::Sub | PrimOp::Mul | PrimOp::Div)
         && ((matches!(aa_op, Op::Handle(..)) && number_kind(b, bb_op, frame) == NumberKind::Int)
@@ -1293,10 +1291,14 @@ pub(super) fn emit_prim2_slot_slot(
         // destructured from a vector of floats, then `(<= ax0 bx1)`): read them
         // as a pair, so one being a float is what licenses promoting the other and two ints
         // deopt to the integer operation they are (KI-114).
-        let (sa, sb) = as_f64_pair(b, Op::Slot(slot_a), Op::Slot(slot_b), frame);
-        let x = pick(sa, sb, map[0]);
-        let y = pick(sa, sb, map[1]);
-        stack.push(emit_float_arith(b, *op, x, y, deopt)?);
+        stack.push(emit_float_pair(
+            b,
+            *op,
+            Op::Slot(slot_a),
+            Op::Slot(slot_b),
+            map,
+            frame,
+        )?);
     } else {
         // Source 0 = slot_a, source 1 = slot_b (the VM's `[sa, sb]` order).
         let sa = load_slot_int(b, slot_a as i64, frame);
@@ -1481,6 +1483,11 @@ pub(super) fn emit_prim2_slot_int(
         // profile made `(- 33)` publish `-33.0`.
         let sa = as_f64_guarded(b, Op::Slot(slot_a), frame, false);
         let sb = b.ins().f64const(int_b as f64);
+        if matches!(op, PrimOp::Lt | PrimOp::Le)
+            && (int_b as f64).abs() >= crate::core::heap::EXACT_INT_LIMIT
+        {
+            deopt_on_rounded_tie(b, sa, sb, None, frame);
+        }
         let x = pick(sa, sb, map[0]);
         let y = pick(sa, sb, map[1]);
         stack.push(emit_float_arith(b, *op, x, y, deopt)?);
