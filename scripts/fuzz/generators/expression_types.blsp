@@ -27,10 +27,11 @@
     "(nth $ 0 $)" "(count $)" "(empty? $)" "(reverse $)" "(append $ $)" "(into $ $)" "(take $ $)"
     "(drop $ $)" "(get $ $)" "(get $ :a)" "(get $ :b $)" "(assoc $ :a $)" "(dissoc $ :a)"
     "(merge $ $)" "(keys $)" "(vals $)" "(contains? $ $)" "(includes? $ $)" "(index-of $ $)"
-    "(map $ (fn (%) ^))" "(seq/filter $ (fn (%) ^))" "(seq/mapv $ (fn (%) ^))" "(seq/keep $ (fn (%) ^))"
-    "(fold $ $ (fn (total %) ^))" "(sort $)" "(range $)" "(str $ $)" "(string/upper $)"
-    "(string/split $ $)" "(string/->number $)" "(->string $)" "(identity $)" "((fn (%) ^) $)"
-    "(try $ (catch % ^))" "(seq/some? $ (fn (%) ^))" "(every? $ (fn (%) ^))" "(type-of $)"])
+    "(map $ (fn (%) ^))" "(seq/filter $ (fn (%) ^))" "(seq/mapv $ (fn (%) ^))"
+    "(seq/keep $ (fn (%) ^))" "(fold $ $ (fn (total %) ^))" "(sort $)" "(range $)" "(str $ $)"
+    "(string/upper $)" "(string/split $ $)" "(string/->number $)" "(->string $)" "(identity $)"
+    "((fn (%) ^) $)" "(try $ (catch % ^))" "(seq/some? $ (fn (%) ^))" "(every? $ (fn (%) ^))"
+    "(type-of $)"])
 
 (defn leaf (names)
   (if (and (not (empty? names)) (< (draw-int 0 9) 6)) (draw-choice names) (draw-choice literals)))

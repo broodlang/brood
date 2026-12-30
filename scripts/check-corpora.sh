@@ -35,6 +35,7 @@ ROOT="$root"
 . "$root/scripts/lib/gate-binary.sh"
 NEST=${NEST:-$(gate_pick nest)}
 gate_require_fresh "$NEST"
+NEST=$(realpath "$NEST") # one tree is checked from another directory
 
 shopt -s globstar nullglob
 
@@ -47,19 +48,29 @@ shopt -s globstar nullglob
 # more rotted the same way. Nothing had ever looked at them: `scripts/*.blsp` sat outside every
 # gate, which is precisely the pattern KI-42/43/44/45 record for `breakage/`, `examples/`
 # and the benchmarks repo.
-trees="examples stress scripts/fuzz/stress breakage scripts"
+# `scripts/fuzz` (the generators and the module they share) is read from its own directory, which
+# is where they are run and where `(:use draws)` finds it.
+trees="examples stress scripts/fuzz/stress breakage scripts/fuzz scripts"
 fail=0
 
 for tree in $trees; do
+  from="$root"
   case "$tree" in
-    scripts) files=(scripts/**/*.blsp) ;;  # **/: `scripts/bench/` too — a generator that EMITS Brood is Brood, and the one that was not could not be checked (ADR-386)
+    scripts/fuzz) files=(scripts/fuzz/*.blsp scripts/fuzz/generators/*.blsp); from="$root/scripts/fuzz" ;;
+    # **/: `scripts/bench/` too — a generator that EMITS Brood is Brood, and the one that was not could not be checked (ADR-386)
+    scripts)
+      files=()
+      for file in scripts/**/*.blsp; do
+        case "$file" in scripts/fuzz/generators/* | scripts/fuzz/draws.blsp) ;; *) files+=("$file") ;; esac
+      done ;;
     *)       files=("$tree"/**/*.blsp) ;;
   esac
   if [ "${#files[@]}" -eq 0 ]; then
     echo "  -- $tree (no .blsp files — did the tree move?)"
     continue
   fi
-  out=$("$NEST" check "${files[@]}" 2>&1)
+  # `BROOD_NO_CHECK_CACHE`: the verdict of these files as they are, from where they are read.
+  out=$(cd "$from" && BROOD_NO_CHECK_CACHE=1 "$NEST" check "${files[@]/#/$root/}" 2>&1)
   status=$?
   if ! gate_check_ran "$status" "$out"; then
     printf '  \033[31mFAIL\033[0m %-22s nest check did not reach a verdict (exit %d)\n' "$tree" "$status"
