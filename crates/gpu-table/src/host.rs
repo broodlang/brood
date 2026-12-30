@@ -124,6 +124,8 @@ struct Kept {
     /// the frame's first failure
     failed: Option<String>,
     shown: Option<wgpu::Texture>,
+    /// what was shown after that failure: a picture from before it, by a library that heard of it
+    stands: Option<wgpu::Texture>,
     answered: Option<Vec<u8>>,
     /// what the frame's data lends
     lent: Option<Arc<dyn Lent + Send + Sync>>,
@@ -187,10 +189,17 @@ impl Host {
                 passes: Slots::new(),
                 failed: None,
                 shown: None,
+                stands: None,
                 answered: None,
                 lent: None,
             }),
         }
+    }
+
+    /// The picture that is to stand in the place of the last frame's, which failed: one its library showed after
+    /// the failure, having asked `guest::refused`. None where it showed none.
+    pub fn stands(&self) -> Option<wgpu::Texture> {
+        self.kept().stands.take()
     }
 
     /// Whether a library made a pipeline since this was last asked: the cache then holds something
@@ -268,7 +277,11 @@ impl Host {
         lent: Arc<dyn Lent + Send + Sync>,
         call: impl FnOnce() -> i32,
     ) -> Result<Frame, String> {
-        self.kept().lent = Some(lent);
+        {
+            let mut kept = self.kept();
+            kept.lent = Some(lent);
+            kept.stands = None;
+        }
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let status = call();
@@ -847,7 +860,11 @@ unsafe extern "C" fn fail(context: *mut c_void, at: *const u8, count: usize) {
 unsafe extern "C" fn show(context: *mut c_void, texture: Handle) {
     answered(context, (), |host| {
         let mut kept = host.kept();
-        kept.shown = Some(kept.texture(texture)?.clone());
+        let picture = kept.texture(texture)?.clone();
+        if kept.failed.is_some() {
+            kept.stands = Some(picture.clone());
+        }
+        kept.shown = Some(picture);
         Ok(())
     });
 }

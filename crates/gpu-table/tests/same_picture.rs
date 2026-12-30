@@ -401,6 +401,28 @@ impl Kernel for Painter {
                     mapped_at_creation: false,
                 });
             }
+            b"no room" => {
+                // (a quarter of a terabyte)
+                let _ = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("no room"),
+                    size: wgpu::Extent3d {
+                        width: 8192,
+                        height: 8192,
+                        depth_or_array_layers: 256,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                });
+                if !brood_gpu_table::guest::refused() || brood_gpu_table::guest::refused() {
+                    return Err("not told of it once".to_string());
+                }
+                gpu.show(&self.colour);
+            }
             b"compiles" => gpu.answer(&Answer::Bytes(compiled_beside(device))),
             b"refused apart" => std::thread::scope(|threads| {
                 threads.spawn(|| {
@@ -708,6 +730,19 @@ fn what_a_library_gets_wrong_fails_its_frame_alone() {
         assert!(why.contains(said), "{why}");
         trial.frame(b"paint", &[]).expect("the next frame draws");
     }
+}
+
+/// A library is told, once, that something it asked for was refused, and what it shows then stands for the frame.
+#[test]
+fn a_library_that_hears_of_a_refusal_shows_its_last_picture() {
+    let Some(mut trial) = trial() else { return };
+    let good = trial.frame(b"paint", &[]).expect("the frame draws").shown;
+    assert!(trial.host.stands().is_none());
+    let why = trial.frame(b"no room", &[]).expect_err("a failed frame");
+    assert!(why.contains("Out of Memory"), "{why}");
+    assert!(good.is_some() && trial.host.stands() == good);
+    trial.frame(b"refused", &[]).expect_err("a failed frame");
+    assert!(trial.host.stands().is_none(), "nothing was shown");
 }
 
 /// wgpu takes an empty range since 31; read as "all the rest" it would draw the whole buffer.

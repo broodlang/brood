@@ -87,6 +87,16 @@ impl Lent for Gpu {
     }
 }
 
+/// Something was refused since [`refused`] was last asked.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the device refused to make something this library asked for since this was last asked, out of memory for the
+/// most part: what was made of it then names nothing, and is to be let go, not kept. The frame has failed; what
+/// [`Gpu::show`] is given from then on, a picture from before it, stands in its place.
+pub fn refused() -> bool {
+    REFUSED.swap(false, Ordering::Relaxed)
+}
+
 thread_local! {
     /// The lent texture the next `create_texture` names, instead of making one.
     static LENT: Cell<Option<Handle>> = const { Cell::new(None) };
@@ -210,9 +220,13 @@ impl Host {
     }
 
     fn make(self, asked: &Make) -> Kept {
+        let handle = self.said(asked, |at, count| call!(self, make, at, count));
+        if handle == 0 {
+            REFUSED.store(true, Ordering::Relaxed);
+        }
         Kept {
             host: self,
-            handle: self.said(asked, |at, count| call!(self, make, at, count)),
+            handle,
             lent: false,
         }
     }
