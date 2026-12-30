@@ -215,21 +215,25 @@ mod tests {
     }
 
     /// Four times the digits is sixteen times the work when each step costs the whole
-    /// number so far. By work, not by a time limit: a slow machine is slow at both.
+    /// number so far. In processor time and by ratio: a slow machine is slow at both, and a
+    /// busy one makes the longer run wait more often.
     #[test]
     fn the_time_does_not_grow_with_the_square() {
         let (short, long) = ("7".repeat(200_000), "7".repeat(800_000));
         let best = |text: &str| {
             (0..3)
                 .map(|_| {
-                    let began = std::time::Instant::now();
+                    let began = crate::process::cputime::thread_cpu_ns();
                     std::hint::black_box(integer(text, 10));
-                    began.elapsed()
+                    crate::process::cputime::thread_cpu_ns() - began
                 })
                 .min()
                 .expect("three runs")
         };
         let (short, long) = (best(&short), best(&long));
-        assert!(long < short * 12, "{short:?} for a quarter of {long:?}");
+        assert!(
+            long <= short * 12,
+            "{short} ns, and {long} for four times the digits"
+        );
     }
 }
