@@ -371,6 +371,16 @@ error: package: module name collision — your project's 'web/endpoint' is also 
 A provider's modules are read from each source file's `(defmodule …)` name (the
 name that actually clobbers), not the filename. The fix is to rename yours.
 
+### Keys in a caller's map
+
+Package rooting keeps *names* apart, not map keys: a keyword is data, and is never rooted.
+A library that keeps something of its own in a map the caller hands it and goes on using (a
+game's model, an app's state) shares that map's keys with the caller and with every other
+library given it. If two of them pick `:gains`, the later write replaces the earlier one, and
+nothing reports it. So **qualify the keys your library keeps there with its module's name**:
+`(assoc model :desk/gains …)` in a module `desk`. Keys the caller is meant to set or read are
+the interface: leave them plain and name them in the docstring.
+
 ### Reserved names — you can't name a package after the stdlib (ADR-220)
 
 The standard library owns its short module names — `json`, `set`, `text`, `test`,
