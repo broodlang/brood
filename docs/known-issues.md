@@ -67,6 +67,24 @@ the scheduler, dist, GC or the JIT — run it repeatedly.
 
 (An open entry's `## KI-N` section goes here until it is resolved.)
 
+## KI-496 — native code that hosts a wait is taken off too late 🔴 open 2026-12-30
+
+**Symptom.** `closure_copy_stays_compiled.rs`, `a_closure_inside_a_spawned_capture_stays_compiled`: "18 processes ran at once on 12 workers". Seen once
+in a full run on a loaded machine; not caused by the change under test (15 failures in 1,800 runs without it, 15 in 1,800 with it).
+
+**Reproduce.** Thirty copies of the test at once, twenty rounds: about 1 run in 120 fails, with 14 to 72 processes running. With `BROOD_TIER=1`
+0 of 1,500; with `BROOD_JIT_EAGER=1` 0 of 900. Alone, 0 of 200.
+
+**Cause** (from `BROOD_JIT_BAIL_TRACE=1`). A `receive` under a native frame cannot park, so it blocks its worker. `arm_hosts_receive` refuses an arm whose
+named callees reach a `receive`, before it is lowered; a computed head (`((get repo :exec) pool n)`) it cannot follow, and reads as "no receive". Such an
+arm goes native after enough calls, here in the middle of a crowd, and `jit_latch_suspend_host` takes it off again only when the first blocked activation
+**exits**. Every process that enters it before then blocks a worker too: 26 in the traced run.
+
+**Consequence.** Threads, not answers: the scheduler starts another thread for each blocked worker, and all of it ends at the first exit. A wait that
+does not end keeps them. Whether KI-413 (a pool's processes alive and not running) has this in it is not known.
+
+**Direction.** Latch where the first one blocks (`mailbox.rs`, the dirty block), not where it returns.
+
 ## KI-413 — the mur forge's pool and connection processes stopped running, alive, for a week ⚠️ watching 2026-11-26
 
 **Symptom.** mur.fly.dev (Brood 1383f37, one shared vCPU, 512 MB with ~80 MB free, 2 workers,
