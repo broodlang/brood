@@ -138,7 +138,7 @@ impl ProgramExit {
 
     /// [`wait`](Self::wait) for a root thread that holds a heap: it wakes every 50 ms to
     /// answer an open RUNTIME drain on its own behalf
-    /// ([`report_root_wait_liveness`](crate::process::report_root_wait_liveness)), since a
+    /// ([`report_blocked_wait_liveness`](crate::process::report_blocked_wait_liveness)), since a
     /// root blocked here otherwise pins every drain until the program ends.
     pub fn wait_with_heap(&self, heap: &mut crate::core::heap::Heap) -> Result<(), LispError> {
         #[cfg(target_arch = "wasm32")]
@@ -160,7 +160,7 @@ impl ProgramExit {
                     .0;
                 if g.is_none() {
                     drop(g);
-                    crate::process::report_root_wait_liveness(heap);
+                    crate::process::report_blocked_wait_liveness(heap);
                     g = self.slot.lock().unwrap_or_else(|e| e.into_inner());
                 }
             }

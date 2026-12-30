@@ -1667,7 +1667,7 @@ closure count. The stride's comment claimed the free was tried at each doubling;
 back-off it relied on was added after the stride and compounded with it.
 
 **Fix.** The root's wait (`ProgramExit::wait_with_heap`) wakes every 50 ms during a drain and
-reports, and rehomes, for its own heap (`report_root_wait_liveness`); the free is attempted at
+reports, and rehomes, for its own heap (`report_blocked_wait_liveness`); the free is attempted at
 every collector entry. A free from the report that completes a drain was tried too and taken
 out: with cold caches it freed a generation still in use under `BROOD_GC_STRESS` (CI's
 `gcstress`, 2026-11-23) — the collector's own entry is the safe point to free from.

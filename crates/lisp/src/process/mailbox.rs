@@ -1949,16 +1949,15 @@ fn scan_until_answered(
                         );
                     }
                 }
-                // A root thread blocked here runs no safepoint, so it answers an open
-                // RUNTIME drain from this loop (`report_root_wait_liveness`), as a root
-                // waiting on its program does: what this receive holds is on the operand
-                // roots, where the copy-out finds it. `wait_for_message` hands a root
-                // back every `ROOT_WAIT_SLICE` so the answer is not left to the next
-                // message. A `nest` command blocks here for its whole run (KI-474).
-                if !crate::process::in_capture_run() {
-                    crate::process::report_root_wait_liveness(heap);
-                }
-                wait_for_message(ctx, i, deadline);
+                // A thread blocked here runs no safepoint, and it is not a parked process
+                // the drain coordinator can inspect, so it answers an open RUNTIME drain
+                // itself, now and every `BLOCKED_WAIT_SLICE` of the wait: what this receive
+                // holds is on the operand roots, where the copy-out finds it, and what the
+                // native frames above it hold is rooted as at any safepoint below them. A
+                // `nest` command blocks here for its whole run (KI-474), a green process
+                // for as long as a check or an evaluation it runs waits for a message.
+                crate::process::report_blocked_wait_liveness(heap);
+                wait_for_message(heap, ctx, i, deadline);
                 // Back from the wait → running again. This *block* path (the root thread,
                 // and a native-nested capture receive — §7.4) returns inline without a
                 // `run_one`, so its `ST_WAITING` would otherwise leak into the next scan
@@ -2425,81 +2424,84 @@ fn reinsert_candidate(ctx: &CurrentProcess, i: usize, m: Envelope) -> usize {
 /// panics in `wait`, an uncatchable trap there, and a native-nested receive (e.g.
 /// `(do (sleep 5) :slept)`) reaches it. The fix is a non-blocking park for the nested
 /// case on wasm.
-fn wait_for_message(ctx: &CurrentProcess, i: usize, deadline: Option<SchedDeadline>) {
-    let st = crate::core::sync::lock(&ctx.mailbox.state);
-    if st.queue.len() > i {
-        return; // a message arrived between the scan and here — re-scan
-    }
-    // Don't block if an `(exit …)` is already pending — but only inside a real
-    // scheduler-run green process (`in_capture_run`), where a top-level body driver
-    // exists to turn the unwinding `Control::Kill` into process death. On the root /
-    // file-runner thread there's no such driver (a `Control::Kill` would just leak as
-    // an error), and that thread isn't a killable process, so it keeps the old
-    // behaviour: block normally, ignoring `kill_pending`. `exit` sets `kill_pending`
-    // *before* it takes this state lock (in `take_wake`), so a kill that fully
-    // completed before we got here is visible now under the lock — without this check
-    // its `cv.notify_one()` would have been lost (no waiter yet) and we'd block forever.
-    // The caller (`receive_match`) re-checks and unwinds; serialised with `exit` by
-    // this same lock, so no kill slips in between the check and the wait.
-    if crate::process::in_capture_run() && ctx.mailbox.kill_pending.load(Ordering::Relaxed) {
-        return;
-    }
-    set_self_status(ctx, ST_WAITING);
-    // Register on `cv_waiters` under this same lock hold, so every wake site's
-    // critical section either runs before us (we see its effect on the re-checks
-    // above and never block) or after (it reads a non-zero count and notifies).
-    // The decrement runs on the guard `wait` hands back — exactly once per
-    // increment, on timeout and spurious wakes included. See `wake_both`.
-    let mut st = st;
-    // Latched wake: a wake recorded since our scan means new state to look at — treat
-    // it exactly like a spurious wakeup (return; `receive_match` rescans). Consumed
-    // under the same lock `Condvar::wait` would atomically release, so no wake set
-    // after this check can be missed: its setter either ran before (we see the flag)
-    // or will run after our register below (and sees `cv_waiters > 0`, so it notifies).
-    if st.wake_pending {
-        st.wake_pending = false;
-        return;
-    }
-    // Only now is this thread about to block, so only now does its worker leave the
-    // executors (`dirty_block` re-routes its queue and may start a drainer thread). The
-    // early returns above never block, and paid that whole-queue drain for nothing
-    // (compute-frontier §7.8 item 6). Still under the state lock, still before the wait,
-    // and the guard still lives until the wait returns.
-    let _dirty = crate::process::dirty_block();
-    // A root thread comes back after a slice whatever happened, for the caller's drain
-    // answer; the caller rescans and waits again. A green process blocked here is woken
-    // only by what it waits for.
-    let slice = (!crate::process::in_capture_run()).then_some(ROOT_WAIT_SLICE);
-    let wait = match (deadline, slice) {
-        (Some(d), Some(slice)) => Some(d.remaining().min(slice)),
-        (Some(d), None) => Some(d.remaining()),
-        (None, slice) => slice,
-    };
-    match wait {
-        Some(remaining) => {
-            if !remaining.is_zero() {
-                st.cv_waiters += 1;
-                let (mut g, _timed_out) = ctx
-                    .mailbox
-                    .cv
-                    .wait_timeout(st, remaining)
-                    .unwrap_or_else(|e| e.into_inner());
-                g.cv_waiters -= 1;
-                g.wake_pending = false;
-            }
+fn wait_for_message(
+    heap: &mut Heap,
+    ctx: &CurrentProcess,
+    i: usize,
+    deadline: Option<SchedDeadline>,
+) {
+    // Held from the first slice to the last: leaving the executors re-routes a whole queue
+    // and may start a thread, which is not to be repeated twenty times a second.
+    let mut dirty = None;
+    loop {
+        let mut st = crate::core::sync::lock(&ctx.mailbox.state);
+        if st.queue.len() > i {
+            return; // a message arrived between the scan and here — re-scan
         }
-        None => {
-            st.cv_waiters += 1;
-            let mut g = ctx.mailbox.cv.wait(st).unwrap_or_else(|e| e.into_inner());
-            g.cv_waiters -= 1;
-            g.wake_pending = false;
+        // Don't block if an `(exit …)` is already pending — but only inside a real
+        // scheduler-run green process (`in_capture_run`), where a top-level body driver
+        // exists to turn the unwinding `Control::Kill` into process death. On the root /
+        // file-runner thread there's no such driver (a `Control::Kill` would just leak as
+        // an error), and that thread isn't a killable process, so it keeps the old
+        // behaviour: block normally, ignoring `kill_pending`. `exit` sets `kill_pending`
+        // *before* it takes this state lock (in `take_wake`), so a kill that fully
+        // completed before we got here is visible now under the lock — without this check
+        // its `cv.notify_one()` would have been lost (no waiter yet) and we'd block forever.
+        // The caller (`receive_match`) re-checks and unwinds; serialised with `exit` by
+        // this same lock, so no kill slips in between the check and the wait.
+        if crate::process::in_capture_run() && ctx.mailbox.kill_pending.load(Ordering::Relaxed) {
+            return;
         }
+        set_self_status(ctx, ST_WAITING);
+        // Latched wake: a wake recorded since our scan means new state to look at — treat
+        // it exactly like a spurious wakeup (return; `receive_match` rescans). Consumed
+        // under the same lock the wait below atomically releases, so no wake set after this
+        // check can be missed: its setter either ran before (we see the flag) or will run
+        // after our register below (and sees `cv_waiters > 0`, so it notifies). The same
+        // holds between two slices, when the lock is free and nobody is registered.
+        if st.wake_pending {
+            st.wake_pending = false;
+            return;
+        }
+        let slice = match deadline {
+            Some(deadline) => deadline.remaining().min(BLOCKED_WAIT_SLICE),
+            None => BLOCKED_WAIT_SLICE,
+        };
+        if slice.is_zero() {
+            return;
+        }
+        // Only now is this thread about to block, so only now does its worker leave the
+        // executors (`dirty_block`). The early returns above never block, and paid that
+        // whole-queue drain for nothing (compute-frontier §7.8 item 6). Still under the
+        // state lock, still before the wait, and the guard lives until this returns.
+        dirty.get_or_insert_with(crate::process::dirty_block);
+        // Register on `cv_waiters` under this same lock hold, so every wake site's
+        // critical section either runs before us (we see its effect on the re-checks
+        // above and never block) or after (it reads a non-zero count and notifies).
+        // The decrement runs on the guard the wait hands back — exactly once per
+        // increment, on timeout and spurious wakes included. See `wake_both`.
+        st.cv_waiters += 1;
+        let (mut st, waited) = ctx
+            .mailbox
+            .cv
+            .wait_timeout(st, slice)
+            .unwrap_or_else(|e| e.into_inner());
+        st.cv_waiters -= 1;
+        let woken = std::mem::take(&mut st.wake_pending);
+        drop(st);
+        if woken || !waited.timed_out() {
+            return;
+        }
+        // A slice went by. Not under the mailbox lock: the answer may copy data out and
+        // take the code region's locks. The top of the loop looks at everything again.
+        crate::process::report_blocked_wait_liveness(heap);
+        crate::core::alloc::refresh_container_limits();
     }
 }
 
-/// How long a root thread blocked in `receive` waits before it comes back to answer an
-/// open RUNTIME drain: the interval a root waiting on its program uses.
-const ROOT_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
+/// How long a thread blocked in `receive` waits before it answers an open RUNTIME drain:
+/// the interval a root waiting on its program uses.
+const BLOCKED_WAIT_SLICE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// The park generation local process `pid`'s mailbox is currently on, or `None` if it is
 /// dead/unknown. A pending timer entry is **live** iff its stamped gen equals this — the

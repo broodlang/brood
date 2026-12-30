@@ -5764,3 +5764,9 @@ from 17.4-18.4 ms to 13.3-15.1, but for one run's 18.0 at 100 s; the last 40 s o
 **2026-12-30 — Brood is less late on a busy machine (ADR-1032).** With every core taken by both other programs and Brood, timers and spawns were
 6 ms late one time in a hundred; they are 2 ms late now. The threads something waits on ask Linux for shorter turns. All-core computing on a
 quiet machine pays 4 %. `scripts/busy-probe.sh` measures it.
+
+**2026-12-30 — A process blocked under a native frame no longer holds the shared region.** A green process that waits for a message inside a check, an
+`eval-string` or a callback of a built-in blocks its worker, where it reached no safepoint and could not be inspected as a parked one is: every
+cycle of the shared region waited until its message came. It now answers from the wait, 20 times a second, as a root does (KI-474's rule for
+`nest` commands, `report_blocked_wait_liveness`), and what it holds of the draining generation is copied out for it. Guard:
+`a_process_blocked_under_a_native_frame_answers_a_drain` (`runtime_collector.rs`), red without the answer and without the copy.
