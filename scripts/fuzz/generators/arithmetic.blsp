@@ -4,27 +4,10 @@
 ;; Targets div/mod-by-zero, overflow, i64::MIN/-1, shifts, mixed int/float/bignum/decimal,
 ;; NaN/inf propagation.
 ;;
-;;   brood scripts/fuzz/generators/arithmetic.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/arithmetic.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws (a table holds the stream so the recursive grammar needs no threading)
-(def rng-state (table/new))
+(defmodule arithmetic-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar
 (def leaves
   ["a"
     "b" "0" "1" "-1" "2" "9223372036854775807" "-9223372036854775808" "9223372036854775808"
@@ -67,18 +50,4 @@
 (io/puts (lp 80 \"\"))
 "))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/ar_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "arithmetic programs"))
+(write-each "ar" program)

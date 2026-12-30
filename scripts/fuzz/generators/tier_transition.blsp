@@ -4,27 +4,10 @@
 ;; overflow->bignum deopt. Every engine (tree-walker / VM / JIT / GC-stress) must produce the
 ;; identical checksum.
 ;;
-;;   brood scripts/fuzz/generators/tier_transition.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/tier_transition.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule tier-transition-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar
 (def operators ["+" "-" "*" "math/max" "math/min"])
 
 ;; A depth-bounded tree walk: the recursion is at most `depth` deep by construction.
@@ -63,18 +46,4 @@
 (io/puts (lp 4000 \"\"))
 "))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/tr_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "tier-transition programs"))
+(write-each "tr" program)

@@ -3,27 +3,10 @@
 ;; malformed type annotations (sigs) + bodies, run them through `(reflect/check 'form)`, and
 ;; assert it returns without crashing or hanging.
 ;;
-;;   brood scripts/fuzz/generators/checker.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/checker.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws (a table holds the stream so the recursive grammar needs no threading)
-(def rng-state (table/new))
+(defmodule checker-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar
 (def base-types
   ["any"
     "never" "int" "float" "number" "string" "symbol" "bool" "nil" "keyword" "list" "vector" "map"])
@@ -80,18 +63,4 @@
   (catch e (str \"CAUGHT \" (get e :message)))))
 ")))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/ck_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "checker programs"))
+(write-each "ck" program)

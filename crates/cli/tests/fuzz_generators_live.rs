@@ -48,6 +48,8 @@ fn every_fuzz_generator_emits_programs_that_run() {
             .arg("--")
             .args(["2", "20260915"])
             .arg(&out)
+            // where the module the generators share is
+            .current_dir(root.join("scripts/fuzz"))
             .output()
             .unwrap();
         assert!(

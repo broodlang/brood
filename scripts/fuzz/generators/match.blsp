@@ -4,27 +4,10 @@
 ;; prints OK / BAD. A second clause matches V against a different literal, so it must FAIL
 ;; (fall to the catch-all). The same program runs under every engine; all must print OK.
 ;;
-;;   brood scripts/fuzz/generators/match.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/match.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule match-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- values: {:kind k :value v :children [...]}
 (defn draw-leaf ()
   (case (draw-choice [:int :keyword :string :bool :nil])
     :int {:kind :int :value (draw-choice [0 1 -1 2 7 42 -5])}
@@ -118,18 +101,4 @@
           value-text " (" different " :HIT) (_ :NOMATCH))) \"OK\" \"BAD-nomatch\"))\n")
         ""))))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/mt_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "match programs"))
+(write-each "mt" program)

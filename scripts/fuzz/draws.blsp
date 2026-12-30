@@ -1,0 +1,48 @@
+;; What every generator in generators/ shares: seeded random draws, and the driver that writes
+;; its programs out. A generator is run from THIS directory, where `(:use draws)` finds it:
+;;
+;;   cd scripts/fuzz && brood generators/<name>.blsp -- <count> <base-seed> <outdir>
+
+(defmodule draws
+  "Seeded draws and the program-writing driver the fuzz generators share.")
+
+;; ---- seeded draws (a table holds the stream so a recursive grammar needs no threading)
+(def rng-state (table/new))
+
+(defn rng-reset (seed)
+  "Start the stream of draws of program number `seed`."
+  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
+
+(defn draw-float ()
+  "The next draw, a float from 0 up to 1."
+  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
+    (table/put rng-state :seed next-seed)
+    value))
+
+(defn draw-int (low high)
+  "The next draw, an integer from `low` to `high`, both included."
+  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
+    (table/put rng-state :seed next-seed)
+    (+ low value)))
+
+(defn draw-choice (items)
+  "The next draw, one of `items`."
+  (nth items (draw-int 0 (- (count items) 1))))
+
+;; ---- driver
+(defn write-programs (write-one)
+  "Call `(write-one seed outdir)` for each seed the command line asks for."
+  (let ([count-text base-text outdir] (system/script-args)
+        program-count (argument-int count-text)
+        base (argument-int base-text))
+    (doseq (seed (range base (+ base program-count))) (write-one seed outdir))
+    (io/puts "wrote the programs of" program-count "seeds")))
+
+(defn write-each (prefix program)
+  "Write `(program seed)`, a string, to `<prefix>_<seed>.blsp` for each seed asked for."
+  (write-programs (fn (seed outdir)
+                    (file/spit (str outdir "/" prefix "_" seed ".blsp") (program seed)))))
+
+(defn- argument-int (text)
+  (let (value (string/->number text))
+    (if (int? value) value (error "generator: expected an integer argument, got: " text))))

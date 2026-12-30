@@ -14,25 +14,10 @@
 ;; round names a field the record has not: the updater must refuse it, with the fields as
 ;; they were declared, from native code as from the tree-walker.
 ;;
-;;   brood scripts/fuzz/generators/opaque.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/opaque.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule opaque-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-;; ---- the grammar
 (defn field-name (index) (str "f" index))
 
 (defn field-form (fields rounds)
@@ -121,18 +106,4 @@ round, or, in one round of `rounds`, a field the record has not."
 (io/puts (if (= a b) a (str \"BAD opaque=\" a \" model=\" b)))
 ")))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/op_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "opaque-record programs"))
+(write-each "op" program)

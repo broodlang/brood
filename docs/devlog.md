@@ -5830,3 +5830,6 @@ script that ran, once it had been started from a directory without the module.
 
 **2026-12-30 — KI-492: a request that cannot be written raises in its caller.** On a kept HTTP connection it ended the connection's process and
 left the caller waiting 90 s. `http/request-on` on a closed connection is now a failure at once.
+
+**2026-12-30 — the fuzz generators share one module.** `scripts/fuzz/draws.blsp` holds the seeded draws and the driver all fifteen carried a copy
+of; a generator runs from `scripts/fuzz`. 2,520 programs over three seeds are byte for byte what they were.

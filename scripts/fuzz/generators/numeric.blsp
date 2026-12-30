@@ -7,27 +7,10 @@
 ;; output. Any mismatch (value, TYPE — 5 vs 5.0 —, or one-errors-other-doesn't) is a real
 ;; bug, because the tree-walker is the reference semantics.
 ;;
-;;   brood scripts/fuzz/generators/numeric.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/numeric.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule numeric-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar
 (def parameters ["a" "b" "c"])
 
 ;; number-closed leaves: params, ints (incl. huge → bignum), floats, negatives
@@ -84,18 +67,4 @@
 (io/puts (lp 120 \"\"))
 "))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/fz_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "numeric programs"))
+(write-each "fz" program)

@@ -7,7 +7,8 @@
 #   e.g. scripts/fuzz/run.sh metamorphic 300
 # Build the armed binary first:
 #   RUSTFLAGS="-C debug-assertions=on" cargo build --release --bin brood
-# Each generator is a Brood script: brood generators/<g>.blsp -- <count> <base-seed> <outdir>
+# Each generator is a Brood script, run from this directory (where its `draws` module is):
+#   brood generators/<g>.blsp -- <count> <base-seed> <outdir>
 set -u
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 BIN="${BROOD:-$ROOT/target/release/brood}"
@@ -15,9 +16,10 @@ GEN="$1"; N="${2:-200}"; BASE="${3:-0}"
 GENERATOR="$ROOT/scripts/fuzz/generators/${GEN}.blsp"
 [ -f "$GENERATOR" ] || { echo "no generator: $GENERATOR (have: $(ls "$ROOT"/scripts/fuzz/generators | sed 's/\.blsp$//' | tr '\n' ' '))"; exit 2; }
 [ -x "$BIN" ] || { echo "no brood binary at $BIN — build it first"; exit 2; }
+BIN="$(realpath "$BIN")" # `BROOD` may be relative, and the generator runs from another directory
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/brood-fuzz-${GEN}.XXXX")"
 trap 'rm -rf "$WORK"' EXIT
-"$BIN" "$GENERATOR" -- "$N" "$BASE" "$WORK" >/dev/null || { echo "generator $GEN failed"; exit 2; }
+(cd "$ROOT/scripts/fuzz" && "$BIN" "$GENERATOR" -- "$N" "$BASE" "$WORK") >/dev/null || { echo "generator $GEN failed"; exit 2; }
 echo "running $GEN: $N programs x 4 engine configs ..."
 # A differential is evidence only when the programs RUN: a program is STALE (and the run
 # fails) when the reference engine reports an unbound symbol or prints nothing. Exempt:

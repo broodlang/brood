@@ -4,22 +4,10 @@
 ;; An expression that raises has no value, and says nothing.
 ;;
 ;;   scripts/fuzz/run.sh expression_types 200
-;;   brood scripts/fuzz/generators/expression_types.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/expression_types.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws (a table holds the stream so the recursive grammar needs no threading)
-(def rng-state (table/new))
+(defmodule expression-types-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar: `names` are the variables in scope
 (def literals
   ["0"
     "1" "-3" "7" "2.5" "\"\"" "\"ab\"" ":a" ":b" "true" "false" "nil" "[]" "{}" "#{}" "'()"
@@ -30,8 +18,8 @@
 (def templates
   ["(+ $ $)"
     "(- $ $)" "(* $ $)" "(/ $ $)" "(- $)" "(inc $)" "(math/abs $)" "(math/max $ $)"
-    "(math/quot $ $)" "(mod $ $)" "(< $ $)" "(= $ $)" "(not $)" "(and $ $)" "(or $ $)" "(if $ $ $)"
-    "(if (nil? $) $ $)" "(when $ $)" "(cond $ $ $ $ else $)" "(let (% $) ^)"
+    "(math/quot $ $)" "(math/mod $ $)" "(< $ $)" "(= $ $)" "(not $)" "(and $ $)" "(or $ $)"
+    "(if $ $ $)" "(if (nil? $) $ $)" "(when $ $)" "(cond $ $ $ $ else $)" "(let (% $) ^)"
     "(let (% $) (if % ^ $))" "(let (% $) (if (int? %) ^ $))" "(let (% $) (if (string? %) $ ^))"
     "(let (% $) (when (not (nil? %)) ^))" "(match $ ([% _] ^) (:a $) (nil $) (_ $))"
     "(match $ ({:a %} ^) (_ $))" "(list $ $)" "(vector $ $)" "[$ $]" "[$]" "{:a $ :b $}" "{$ $}"
@@ -91,18 +79,4 @@
       "\n")
     "\n"))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/et_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "expression programs"))
+(write-each "et" program)

@@ -4,27 +4,10 @@
 ;; for that shape (the value logic is unchanged). Each seed writes variant files
 ;; mm_<seed>_v<k>.blsp; the runner asserts all variants agree.
 ;;
-;;   brood scripts/fuzz/generators/metamorphic.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/metamorphic.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule metamorphic-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the grammar
 (defn draw-leaf ()
   (let (roll (draw-float))
     (cond
@@ -78,26 +61,11 @@
 "))
 
 ;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
 (defn write-variants (seed bodies index outdir)
   (when (not (empty? bodies))
     (file/spit (str outdir "/mm_" seed "_v" index ".blsp") (program (first bodies)))
     (write-variants seed (rest bodies) (+ index 1) outdir)))
 
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (rng-reset seed)
-    (write-variants seed (variants (expr 4)) 0 outdir)
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote"
-    (* 7 program-count)
-    "variant programs"
-    (str "(" program-count " seeds x 7 variants)")))
+(draws/write-programs (fn (seed outdir)
+                        (rng-reset seed)
+                        (write-variants seed (variants (expr 4)) 0 outdir)))

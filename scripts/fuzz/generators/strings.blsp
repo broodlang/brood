@@ -10,26 +10,10 @@
 ;; strings are long enough (> 256 chars) to be indexed rather than walked — the two code
 ;; paths differ, and short fixtures exercise only one.
 ;;
-;;   brood scripts/fuzz/generators/strings.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/strings.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule strings-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- the corpus
-;; [source-spelling weight]: 1-, 2-, 3- and 4-byte characters plus the ones the sexp lexer
-;; cares about, as they are spelled INSIDE a string literal. Weighted so brackets, quotes
-;; and semicolons appear often enough to matter to the scanner without drowning out the
-;; multi-byte characters the index exists for.
 (def weighted-characters
   [["a" 14]
     ["z" 6]
@@ -149,18 +133,4 @@
   (+ errs0 errs2 errs3 (chk-slices 0 0) (chk-scan 0 0) (chk-form 0 0)))
 ")))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit (str outdir "/str_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "strings programs"))
+(write-each "str" program)

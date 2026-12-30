@@ -50,8 +50,9 @@ Reach for an oracle whenever the thing under test is memoised below the engine. 
 | `expression_types` | the checker's type for a random expression vs the value it has (oracle) |
 | `pipeline` | `seq/l*` pipeline fusion + counted range loops vs a pre-built view |
 
-Each generator is a Brood script, seeded through `rand`:
-`brood generators/<g>.blsp -- <count> <base-seed> <outdir>`.
+Each generator is a Brood script. The seeded draws and the driver they share are the module
+`draws.blsp`, found from this directory:
+`cd scripts/fuzz && brood generators/<g>.blsp -- <count> <base-seed> <outdir>`.
 
 ## Distribution chaos
 

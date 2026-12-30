@@ -3,27 +3,10 @@
 ;; stress the scanner, the number classifier and the quote-sugar paths. Programs are written
 ;; as raw BYTES so invalid / partial UTF-8 sequences reach the scanner verbatim.
 ;;
-;;   brood scripts/fuzz/generators/syntax.blsp -- <count> <base-seed> <outdir>
+;;   cd scripts/fuzz && brood generators/syntax.blsp -- <count> <base-seed> <outdir>
 
-;; ---- seeded draws
-(def rng-state (table/new))
+(defmodule syntax-programs (:use draws))
 
-(defn rng-reset (seed)
-  (table/put rng-state :seed (rand/seed (+ (* seed 2654435761) 1013904223))))
-
-(defn draw-float ()
-  (let ([value next-seed] (rand/float (table/get rng-state :seed)))
-    (table/put rng-state :seed next-seed)
-    value))
-
-(defn draw-int (low high)
-  (let ([value next-seed] (rand/int (table/get rng-state :seed) (+ 1 (- high low))))
-    (table/put rng-state :seed next-seed)
-    (+ low value)))
-
-(defn draw-choice (items) (nth items (draw-int 0 (- (count items) 1))))
-
-;; ---- tokens chosen to stress delimiters, number shapes, sugar, strings, comments
 (def tokens
   ["("
     ")"
@@ -141,18 +124,5 @@
         separator (token-bytes (draw-choice ["" " " " " "\n"])))
     (apply bytes (apply append (seq/interpose parts separator)))))
 
-;; ---- driver
-(defn argument-int (text)
-  (let (value (string/->number text))
-    (if (int? value) value (error "generator: expected an integer argument, got: " text))))
-
-(defn write-programs (seed last-seed outdir)
-  (when (< seed last-seed)
-    (file/spit-bytes (str outdir "/sx_" seed ".blsp") (program seed))
-    (write-programs (+ seed 1) last-seed outdir)))
-
-(let ([count-text base-text outdir] (system/script-args)
-      program-count (argument-int count-text)
-      base (argument-int base-text))
-  (write-programs base (+ base program-count) outdir)
-  (io/puts "wrote" program-count "syntax programs"))
+(draws/write-programs (fn (seed outdir)
+                        (file/spit-bytes (str outdir "/sx_" seed ".blsp") (program seed))))
