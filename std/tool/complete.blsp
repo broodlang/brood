@@ -154,12 +154,12 @@ suggestions\", never to an error on the user's command line."
 ;; `]`. A `:tags` inside a string or comment would be picked up — harmless, since
 ;; the worst case is one spurious suggestion.
 (defn- complete-tags-in (text:string acc:any from:int -> any)
-  (let (i (index-of-from text ":tags" from))
+  (let (i (index-of text ":tags" from))
     (if (nil? i)
       acc
-      (let (open (index-of-from text "[" i)
-            close (when open (index-of-from text "]" open))
-            newline (index-of-from text "\n" i))
+      (let (open (index-of text "[" i)
+            close (when open (index-of text "]" open))
+            newline (index-of text "\n" i))
         (cond
           ;; No bracket at all, or no closing bracket anywhere after it: nothing
           ;; addressable here, and nothing further to find.
@@ -176,10 +176,6 @@ suggestions\", never to an error on the user's command line."
             (complete-tags-in text
               (append acc (complete-keywords (string/substring text (+ open 1) close)))
               (+ close 1)))))))
-
-;; `index-of` has no start offset, so scan a suffix and re-base the result.
-(defn- index-of-from (text:string needle:string from:int -> (or nil int))
-  (when (< from (count text)) (index-of text needle from)))
 
 ;; Is index `i` inside a string literal? Checked within `i`'s own LINE, using native
 ;; string ops only (this runs per `:tags` occurrence, on a keypress budget).

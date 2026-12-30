@@ -341,9 +341,7 @@ published is refused. Backs `nest publish`.
   (let (segments (map (string/split current ".") string/->number)
         bad (fn ()
               (error "semver-bump: malformed version " current " (expected MAJOR.MINOR.PATCH)"))
-        ;; `number?`, not `or`: a non-numeric segment parses to a FAILURE, which is
-        ;; truthy (ADR-310), so `or` would hand it on to `inc` instead of reaching
-        ;; `bad`. One test covers both a missing segment (nil) and an unparseable one.
+        ;; A missing segment is nil and one that is no number a failure: neither is a number.
         segment (fn (index) (let (parsed (nth segments index)) (if (number? parsed) parsed (bad))))
         major (segment 0)
         minor (segment 1)

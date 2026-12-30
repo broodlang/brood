@@ -111,8 +111,6 @@ nil when there is none. Everything after the first `-` (and before any `+build`)
 (defn- compare-id (x y)
   ;; numeric identifiers compare numerically and rank BELOW alphanumeric ones; two
   ;; alphanumeric identifiers compare in ASCII order.
-  ;; "Parsed as a number" is `(not (failure? …))`, not truthiness: a failure is
-  ;; truthy, so `(and nx ny)` would accept `"rc"` and hand it to `<`.
   (let (nx (string/->number x)
         ny (string/->number y)
         nx? (not (failure? nx))

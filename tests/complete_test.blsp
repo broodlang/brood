@@ -13,22 +13,6 @@
 ;; Drop the previous run's `temp-dir` fixtures at load (KI-30).
 (purge-stale-temp "brood-complete-")
 
-(describe "complete: scanning with an offset"
-  (test "finds a needle at the start"
-    (assert= (complete/index-of-from "abcabc" "abc" 0) 0))
-  (test "finds a LATER occurrence when started past the first"
-    (assert= (complete/index-of-from "abcabc" "abc" 1) 3))
-  (test "answers nil when the needle is absent"
-    (assert= (complete/index-of-from "abc" "zzz" 0) nil))
-  (test "answers nil when the needle only appears before the offset"
-    (assert= (complete/index-of-from "abcxxx" "abc" 1) nil))
-  (test "an offset at the end of the string terminates rather than erroring"
-    (assert= (complete/index-of-from "abc" "a" 3) nil))
-  (test "an offset past the end terminates too"
-    (assert= (complete/index-of-from "abc" "a" 99) nil))
-  (test "an empty haystack is handled"
-    (assert= (complete/index-of-from "" "a" 0) nil)))
-
 (describe "complete: keyword extraction from a bracket fragment"
   (test "one keyword" (assert= (complete/complete-keywords ":fast") (list "fast")))
   (test "several keywords"

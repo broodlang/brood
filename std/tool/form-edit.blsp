@@ -160,7 +160,7 @@ listing the definitions. A bare name defined by a `sig` and a `defn` means the d
         of-kind (if kind
                   (seq/filter named (fn (entry) (= (get entry :kind) kind)))
                   (let (definers (seq/reject named
-                                   (fn (entry) (includes? ["sig"] (get entry :kind)))))
+                                   (fn (entry) (= (get entry :kind) "sig"))))
                     (if (empty? definers) named definers)))
         ;; one form can define a name twice over only through a bundled check-allow
         spans (seq/distinct (map of-kind (fn (entry) [(get entry :start) (get entry :end)]))))

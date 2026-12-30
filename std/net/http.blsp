@@ -698,10 +698,7 @@ keys lower-cased); `:body` stays a `bytes` value, byte-faithful — use
         body (if (nil? marker) #b"" (bytes/slice raw (+ marker 4) (count raw)))
         lines (string/split head "\r\n")
         status (string/split (first lines) " "))
-    ;; `or`, not `(if (nil? n) …)`: since ADR-310 an unparsable status token comes back
-    ;; as a `#failure{…}`, which is neither nil NOR falsy — so neither a `nil?` guard nor
-    ;; an `or` default catches it, and a malformed status line would put a failure map in
-    ;; the `status` field. `failure?` is the only thing that asks the real question.
+    ;; A status that is no number is a `#failure{…}` (ADR-310), which `failure?` asks about.
     (response (let (n (string/->number (or (nth status 1) "0"))) (if (failure? n) 0 n))
       (http-parse-headers (rest lines))
       body)))
@@ -719,14 +716,6 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
       (bytes? b) (string/bytes-> b)
       else (error "body-text: the body is neither bytes nor a string: " (pr-str b)))))
 
-;; The size of one response chunk in bytes — plaintext chunks are `bytes`, TLS
-;; chunks are strings (both land byte-faithfully through the iolist `bytes/append`
-;; below), so measure by type. `string-length` (codepoints) slightly under-counts
-;; a multibyte string, which only loosens the cap — fine for a DoS bound.
-
-(defn- http-chunk-size (d)
-  (if (string? d) (count d) (count d)))
-
 ;; Collect the response delivered as messages until close; [:ok bytes] or
 ;; [:error msg]. `acc` is the chunks in reverse, `have` their running byte total;
 ;; ONE `bytes/append` at close (the reversed chunk list is an iolist, so plaintext
@@ -736,7 +725,7 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
 (defn- http-collect (sock acc have wait)
   (receive
     ([:tcp ^sock d]
-      (let (have2 (+ have (http-chunk-size d)))
+      (let (have2 (+ have (count d)))
         (if (> have2 http/*max-response-bytes*)
           (do (tcp/close sock) [:error "http: response exceeded http/*max-response-bytes*"])
           (http-collect sock (cons d acc) have2 wait))))
@@ -878,7 +867,7 @@ response map (`:body` is `bytes`; see `body-text`).
 ;; `Transfer-Encoding: chunked` decoded, `Content-Length` read exactly, or (for a server
 ;; that says neither) read to close — which is what lets the socket carry the next
 ;; request. A socket the server closed while idle is replaced, and a request it was sent
-;; on is tried once more on the new one.
+;; on is sent again only when none of it was written (KI-486).
 
 (sig *connection-timeout-ms* int)
 (def *connection-timeout-ms* 30000)
@@ -937,15 +926,12 @@ response map (`:body` is `bytes`; see `body-text`).
       (> have http/*max-head-bytes*) (failure "http: the response's trailers are too large")
       else (http-read-trailers sock (second line) body (+ have (count (first line)))))))
 
-(defn- http-read-to-close (sock chunks have)
-  ;; a body with no framing: everything until the server closes. `chunks` in reverse and
-  ;; `have` their bytes, as in `http-collect`: joined once, and held to the same limit.
-  (if (> have http/*max-response-bytes*)
-    (failure "http: response exceeded http/*max-response-bytes*")
-    (receive
-      ([:tcp ^sock d] (http-read-to-close sock (cons d chunks) (+ have (count d))))
-      ([:tcp-closed ^sock] [(bytes/append (reverse chunks)) #b""])
-      (after *connection-timeout-ms* (failure "http: timed out reading the body")))))
+(defn- http-read-to-close (sock seed)
+  ;; a body with no framing: `seed`, then everything until the server closes. [body rest], or
+  ;; a failure.
+  (match (http-collect sock (list seed) (count seed) *connection-timeout-ms*)
+    ([:ok body] [body #b""])
+    ([:error message] (failure message))))
 
 (defn read-response (sock &optional (seed #b"") (method "GET"))
   "Read one HTTP/1.1 response off `sock` (which the caller owns, in binary mode), framed as
@@ -973,7 +959,7 @@ nothing but its close.
                    no-body? [#b"" rest]
                    chunked? (http-read-chunks sock rest nil 0)
                    (int? length) (http-read-exactly sock length rest)
-                   else (http-read-to-close sock (list rest) (count rest))))
+                   else (http-read-to-close sock rest)))
         (if (failure? body)
           body
           {:response (assoc resp :body (first body))

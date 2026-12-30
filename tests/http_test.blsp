@@ -138,12 +138,7 @@
         (assert= (bytes/append (get resp :body)) png)))))
 
 (describe "http: client response size accounting"
-  ;; The client-collect byte cap measures chunks by type — plaintext chunks are
-  ;; `bytes`, TLS chunks are strings — so an endless server body can't OOM the
-  ;; client (it is bounded by http/*max-response-bytes*).
-  (test "chunk-size measures bytes and strings"
-    (assert= (http/http-chunk-size #b"\x01\x02\x03") 3)
-    (assert= (http/http-chunk-size "hello") 5))
+  ;; An endless server body can't OOM the client.
   (test "the response cap is a positive integer"
     (is (int? http/*max-response-bytes*))
     (is (> http/*max-response-bytes* 0))))
