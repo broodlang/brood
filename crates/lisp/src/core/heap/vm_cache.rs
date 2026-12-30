@@ -228,6 +228,7 @@ impl CallIcEntry {
     }
 
     /// A shim entry's original's arm.
+    #[cfg(feature = "jit")]
     fn contracted_arm(&self) -> Option<(&crate::eval::compile::ArmRef, EnvId)> {
         if self.kind != CalleeKind::Shim {
             return None;
@@ -1313,6 +1314,7 @@ impl Heap {
     /// (ADR-773) — `None` for any other entry, or one cached for another callee. The caller
     /// still owes the vouching: the arm may run only once the shim's arguments are vouched
     /// for, and its result is checked unless the declared result is `any`.
+    #[cfg(feature = "jit")]
     pub(crate) fn vm_call_ic_contracted(
         &self,
         site: u32,

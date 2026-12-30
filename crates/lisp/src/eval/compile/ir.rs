@@ -1128,6 +1128,7 @@ impl CompiledArm {
     /// the arm it was lowered from, so an adopter would read the other arm's cells, which the
     /// collector does not know to be in use: it moves the literals of the arm it finds
     /// (KI-481). An arm with nothing to move has no such cell.
+    #[cfg(feature = "jit")]
     #[inline]
     pub(crate) fn code_share_key(&self) -> Option<(u64, u16)> {
         if self.has_runtime_handles {
