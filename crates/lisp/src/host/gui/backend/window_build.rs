@@ -183,6 +183,7 @@ pub(super) fn build_window(
         music: None,
         ambience: HashMap::new(),
         frame: Vec::new(),
+        frame_size: (0, 0),
         bleed: bleed::Bleed::default(),
         mods: ModifiersState::empty(),
         option_sides: (false, false),

@@ -5862,3 +5862,9 @@ what it did, an int beside a float about 5 instructions more in a native loop, a
 **2026-12-30: the first process to block takes its host off native code (KI-496).** A function that reaches a `receive` through a computed head went
 native, and every process that called it while the first one waited held an OS thread. The first to block now latches it as it blocks: 41 held threads
 became 1 in the guard, and the race that failed 1 run in 120 is at 0 of 1,200.
+**2026-12-30 — A resized window stretches its last frame until its app draws the next (ADR-1035).** A game put over the whole screen while it
+loaded showed its loading picture in a corner: the window repaints on a resize, and its app was busy. A frame of pixel ops alone is stretched
+over the new size until the next comes; one of cells, or with a `:kernel`, paints as before.
+
+**2026-12-30 — A GPU window's capture holds its 3D scene (ADR-1036).** `gui/capture` of a real window was painted by the CPU painter, which draws no
+kernel. The GPU painter now paints the frame into a texture and reads that back.

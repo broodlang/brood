@@ -148,7 +148,12 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     win.sounds.remove(&snd);
                 }
             }
-            UserEvent::Draw { id, ops, handed } => {
+            UserEvent::Draw {
+                id,
+                ops,
+                handed,
+                size,
+            } => {
                 if let Some(w) = self.ids.get(&id).and_then(|wid| self.wins.get_mut(wid)) {
                     if w.present_events {
                         w.present_clock.frame_arrived(Handed {
@@ -171,8 +176,11 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     // `[:presented]` that drew a frame owes nothing new — a 60-step game on
                     // a 144 Hz panel, between steps — and, with no present to answer it, would
                     // wait out its own timer with the clock stopped.
+                    // (the same frame once more, meant for the size the window has now, is not
+                    // the one stretched on it)
+                    let refitted = std::mem::replace(&mut w.frame_size, size) != size;
                     if ops == w.frame && w.shown {
-                        if w.present_events {
+                        if w.present_events || refitted {
                             w.window.request_redraw();
                         }
                         return;
@@ -462,13 +470,22 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                         let (width, height) = (inner.width.max(1), inner.height.max(1));
                         let margins =
                             bleed::Margins::of(&w.renderer, width as usize, height as usize);
-                        let frame = w.bleed.frame(&w.frame, margins).to_vec();
-                        let image = offscreen::raster(
-                            &mut w.renderer,
-                            &frame,
-                            width as usize,
-                            height as usize,
-                        );
+                        let frame = refit::refit(&w.frame, w.frame_size, (width, height))
+                            .unwrap_or_else(|| w.bleed.frame(&w.frame, margins).to_vec());
+                        let (width, height) = (width as usize, height as usize);
+                        // (by whichever painter draws the window: the CPU painter draws no
+                        // kernel, so a game's picture was all but its 3D scene, ADR-1036)
+                        #[cfg(feature = "gui-gpu")]
+                        let drawn = match &mut w.backend {
+                            Backend::Gpu(gpu) => gpu.picture(&frame, &mut w.renderer),
+                            Backend::Cpu { .. } => None,
+                        };
+                        #[cfg(not(feature = "gui-gpu"))]
+                        let drawn: Option<Vec<u8>> = None;
+                        let image = match drawn {
+                            Some(rgb) => offscreen::rgb_image(&w.renderer, &rgb, width, height),
+                            None => offscreen::raster(&mut w.renderer, &frame, width, height),
+                        };
                         w.window.request_redraw();
                         Ok(image)
                     }
@@ -1058,7 +1075,11 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 let inner = w.window.inner_size();
                 let margins =
                     bleed::Margins::of(&w.renderer, inner.width as usize, inner.height as usize);
-                let frame = w.bleed.frame(&w.frame, margins);
+                let refitted = refit::refit(&w.frame, w.frame_size, inner.into());
+                let frame = match &refitted {
+                    Some(ops) => ops.as_slice(),
+                    None => w.bleed.frame(&w.frame, margins),
+                };
                 // The monitor's refresh, re-read once a second at most: a window dragged from a
                 // 60 Hz panel to a 144 Hz one at the same scale gets no event that says so, and
                 // its coast and particles step by it. Until the platform says (a Wayland window
