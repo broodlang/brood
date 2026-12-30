@@ -30,6 +30,7 @@ mod present_log;
 #[cfg(test)]
 mod present_tests;
 mod primitives;
+mod refit;
 mod render;
 mod rows;
 #[cfg(any(windows, test))]
@@ -240,11 +241,13 @@ enum UserEvent {
         spec: WindowSpec,
         reply: Sender<Result<OpenReply, String>>,
     },
-    /// Replace window `id`'s frame and repaint it. `handed`: when the app called `gui-draw`.
+    /// Replace window `id`'s frame and repaint it. `handed`: when the app called `gui-draw`, and
+    /// `size`: the window's in pixels then, which the frame was laid out for.
     Draw {
         id: u64,
         ops: Vec<Op>,
         handed: Instant,
+        size: (u32, u32),
     },
     /// Window `id`'s app finished a turn with nothing new to draw (ADR-444): what a Draw
     /// would have told the window about the app's progress, without the frame.
@@ -593,6 +596,9 @@ struct Win {
     /// layer fades out when dropped — with the window, or by a frame without it.
     ambience: HashMap<u32, crate::host::audio::Music>,
     frame: Vec<Op>,
+    /// The window's size in pixels when its app handed `frame` over: at another, a frame of pixels is
+    /// stretched over it until its app draws the next (`refit`).
+    frame_size: (u32, u32),
     /// `frame` with its edge backgrounds continued over the margin (`bleed`), built once
     /// per frame and window geometry, so a repaint (a caret blink, an expose) reuses it.
     bleed: bleed::Bleed,

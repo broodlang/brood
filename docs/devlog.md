@@ -5858,3 +5858,9 @@ and carried it in an `i64` register that refuses it at every entry: sixteen deop
 **2026-12-30 — `<` between a float and an exact number compares their values (ADR-1034).** It rounded the exact one to a float, so
 `(<= 9007199254740993 9007199254740992.0)` was `true` and `(<= 0.1 0.1M)` too; both are `false`. A break only for near-ties. Pure float code costs
 what it did, an int beside a float about 5 instructions more in a native loop, and sorting ints with floats half of what it did.
+**2026-12-30 — A resized window stretches its last frame until its app draws the next (ADR-1035).** A game put over the whole screen while it
+loaded showed its loading picture in a corner: the window repaints on a resize, and its app was busy. A frame of pixel ops alone is stretched
+over the new size until the next comes; one of cells, or with a `:kernel`, paints as before.
+
+**2026-12-30 — A GPU window's capture holds its 3D scene (ADR-1036).** `gui/capture` of a real window was painted by the CPU painter, which draws no
+kernel. The GPU painter now paints the frame into a texture and reads that back.

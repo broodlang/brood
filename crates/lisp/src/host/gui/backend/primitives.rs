@@ -407,7 +407,7 @@ pub fn key_repeat(id: u64) -> bool {
 /// `(gui-draw id ops)` — paint a frame to window `id`.
 pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
     let handed = Instant::now();
-    {
+    let size = {
         let w = lock(windows());
         let Some(handle) = w.get(&id) else {
             return Err("gui window not open".into());
@@ -418,7 +418,8 @@ pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
         {
             return Err(kernel_refused(why));
         }
-    }
+        *lock(&handle.size_px)
+    };
     // nothing to paint on once the display is gone: the app is ending (`[:hangup …]`)
     if display_lost() {
         return Ok(());
@@ -429,7 +430,12 @@ pub fn draw(id: u64, ops: Vec<Op>) -> Result<(), String> {
     gui()?
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .send_event(UserEvent::Draw { id, ops, handed })
+        .send_event(UserEvent::Draw {
+            id,
+            ops,
+            handed,
+            size,
+        })
         .map_err(|_| "gui thread is gone".to_string())
 }
 

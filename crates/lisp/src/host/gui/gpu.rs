@@ -350,6 +350,23 @@ impl GpuWindow {
         self.skipped.take()
     }
 
+    /// `frame` painted as `paint` paints it, sprites and kernels too, into a texture of the
+    /// window's size and read back (`gui/capture`, ADR-1036): RGB rows. The window keeps
+    /// showing what it showed. A swapchain's own image cannot be read once presented.
+    pub(crate) fn picture(&mut self, frame: &[Op], renderer: &mut Renderer) -> Option<Vec<u8>> {
+        let (width, height) = self.target_size();
+        self.resize(width, height);
+        let mut config = self.config.clone();
+        config.usage |= wgpu::TextureUsages::COPY_SRC;
+        let texture = offscreen_texture(&self.device, &config);
+        let shown = std::mem::replace(&mut self.target, Target::Offscreen { texture });
+        let painted = self.paint(frame, renderer).is_some();
+        let pixels = painted.then(|| self.frame_pixels()).flatten();
+        self.in_flight = None;
+        self.target = shown;
+        pixels.map(|(_, _, rgb)| rgb)
+    }
+
     /// The size the next frame is drawn at: the window's, or the offscreen texture's.
     fn target_size(&self) -> (u32, u32) {
         match &self.target {

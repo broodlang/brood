@@ -212,11 +212,7 @@ impl Window {
             let Some((_, _, rgb)) = self.gpu.as_ref().and_then(|gpu| gpu.frame_pixels()) else {
                 return Err("gui: the GPU did not hand the window's frame back".to_string());
             };
-            let mut rgba = Vec::with_capacity(w * h * 4);
-            for [red, green, blue] in rgb.as_chunks::<3>().0 {
-                rgba.extend_from_slice(&[*red, *green, *blue, 255]);
-            }
-            return Ok(frame_image(&self.renderer, rgba, w, h));
+            return Ok(rgb_image(&self.renderer, &rgb, w, h));
         }
         Ok(picture(&mut self.renderer, &self.frame, w, h))
     }
@@ -634,6 +630,15 @@ pub(super) fn raster(r: &mut Renderer, frame: &[Op], w: usize, h: usize) -> Fram
     let mut rgba = Vec::with_capacity(w * h * 4);
     for &pixel in &r.retained.canvas[..w * h] {
         rgba.extend_from_slice(&[(pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8, 255]);
+    }
+    frame_image(r, rgba, w, h)
+}
+
+/// The picture of a frame the GPU painter drew, `rgb` its pixels.
+pub(super) fn rgb_image(r: &Renderer, rgb: &[u8], w: usize, h: usize) -> FrameImage {
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for [red, green, blue] in rgb.as_chunks::<3>().0 {
+        rgba.extend_from_slice(&[*red, *green, *blue, 255]);
     }
     frame_image(r, rgba, w, h)
 }
