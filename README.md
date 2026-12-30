@@ -46,9 +46,9 @@ nest update-brood                        # later: move to the newest release (--
 
 `BROOD_VERSION=v0.55.0` before `sh` (or `$env:BROOD_VERSION` in PowerShell) installs a given
 release, and `BROOD_INSTALL_DIR` puts it elsewhere. How well each platform is tested (ADR-715):
-Linux x86_64 runs the full suite; macOS arm64 and Windows x86_64 run the platform smoke set on
-every push; the others are built by each release and not tested beyond that. To build it
-yourself, see [Building from source](#building-from-source).
+Linux x86_64 runs the full suite on every push; macOS arm64 and Windows x86_64 run the platform
+smoke set, started by hand; the others are built by each release and not tested beyond that. To
+build it yourself, see [Building from source](#building-from-source).
 
 **Live redefinition is the design center.** A running program can rewrite its own
 behaviour — redefine a function and every process picks it up on its next call, no

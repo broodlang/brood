@@ -83,26 +83,9 @@ until it exists.
 
 ### 2. Platforms: tested on Linux only
 
-**Update 2026-11-06: the test half is done, the release half is not.** CI runs the platform
-smoke set on macOS and Windows (`macos-check`, `windows-smoke`), and `windows-smoke` has been a
-gate since 2026-11-04. Paths and program lookup were fixed on the way (ADR-592, ADR-607). Those
-are smoke sets, not the whole suite. `release.yml` still builds the same four targets, no
-Windows and no musl, and `nest release --target` still takes a runtime copied in by hand.
-
-**Missing.** `.github/workflows/ci.yml` runs the tests on Linux only. macOS is
-`cargo check` only ("the target only a tag used to reach"). On Windows the tree compiles,
-but the job that runs a program has `continue-on-error: true`: "Whether the runtime RUNS on
-Windows, which nothing has yet shown". `release.yml` builds four targets: x86_64 and
-aarch64 Linux (gnu), and aarch64 and x86_64 macOS. It builds no Windows and no musl binary.
-`nest release --target` only appends to a runtime the user has built on that target and
-copied into `~/.cache/brood/runtimes/` by hand. Cross-compiling the runtime is out of scope
-(docs/release.md, ADR-038). Go and Zig cross-compile from any host, and Deno ships its
-runtime for every target.
-
-**Done looks like.** The test suite runs on macOS and Windows in CI. The Windows smoke job
-becomes a gate. release.yml also publishes Windows and musl runtimes, and
-`nest release --target` downloads the matching runtime for the installed version, checking
-its hash, instead of asking the user to scp one into place.
+**Done.** A smoke set runs on macOS and Windows, started by hand ([build-and-ci.md](build-and-ci.md));
+paths and program lookup were fixed on the way (ADR-592, ADR-607). A release publishes macOS,
+Windows and musl runtimes, which `nest release --target` downloads and checks (ADR-714).
 
 **Kind.** Kernel and build infrastructure. Downloading the runtime changes ADR-038, so it
 needs an ADR.

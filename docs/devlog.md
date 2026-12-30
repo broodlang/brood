@@ -5794,3 +5794,6 @@ is sent again only when none of it was written; else it is a `failure`, and repe
 one the card refuses is not kept, and the app is told once, `[:display-degraded {:what :texture …}]`. A kernel's library hears which texture or buffer did not fit, with its
 size, and a frame says out of memory before what was refused because of it. `BROOD_GUI_GPU_MEMORY=N` prints each texture of N MB or more a library makes. The guard asks
 for a texture too wide for any card, which takes the same path; a card really out of memory is not in a test.
+
+**2026-12-30 — macOS and Windows are checked when someone asks, and released again.** Their CI jobs are in `platforms.yml`, which only starts by hand. A release builds macOS once
+more, in a job nothing waits for, so a missing runner holds up no other platform.

@@ -107,7 +107,8 @@ the order to do it in. Legend: ⬜ not started · 🟡 partly there · ✅ done.
 General-purpose gap 2, the release half.
 
 - ✅ **Platforms** (ADR-715, 2026-11-12). Tier 1, the full suite: Linux x86_64. Tier 2,
-  the platform smoke set on every push: macOS arm64 and Windows x86_64. Tier 3, built and
+  the platform smoke set: macOS arm64 and Windows x86_64, on every push at first and started
+  by hand since 2026-12-30 ([build-and-ci.md](build-and-ci.md)). Tier 3, built and
   published only: Linux aarch64, static musl, macOS x86_64. The full suite on macOS or
   Windows is not needed for 1.0; moving a platform up a tier is additive.
 - ✅ **Release runtimes** (ADR-714, 2026-11-11). `release.yml` builds toolchains and lean

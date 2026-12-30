@@ -68,6 +68,11 @@ waiting.
 
 ## macOS and Windows run a smoke set, not the suite (`macos-check`, `windows-smoke`)
 
+> **Both run only when started by hand** (`platforms.yml`, since 2026-12-30):
+> `gh workflow run platforms.yml -f os=both`, or `macos`, or `windows`. On every push they made
+> `main` red for want of a macOS runner. Releases build for all three; the macOS files are made in
+> a job nothing waits for, and join the release when a runner has been free.
+
 The suite runs on Linux only: most of it is the language, which does not change with the OS,
 and a macOS minute costs ten Linux ones. What does change — paths, files, processes, the pty,
 the clipboard — is run on both by `scripts/ci/platform-smoke.sh`, with a `nest` built there

@@ -89,7 +89,7 @@ url="https://github.com/${REPO}/releases/download/${version}/${name}.tar.gz"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 say "downloading ${name}…"
-dlo "$url" "$tmp/pkg.tar.gz" || die "download failed: $url"
+dlo "$url" "$tmp/pkg.tar.gz" || die "download failed: $url (a macOS build joins its release later than the others, up to some hours; BROOD_VERSION installs an earlier one)"
 
 # The check is not optional: a sidecar that will not download, or no tool to hash with,
 # stops the install rather than installing what nothing has checked.
