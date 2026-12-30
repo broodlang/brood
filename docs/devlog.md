@@ -5822,3 +5822,5 @@ collection would have freed; now the nursery stays within a share of the room le
 the library. Two bugs came up in it: the checker dropped the declared return of an op that dispatches on several arguments when it named an
 alias or a record of the same file, since it read those before it knew the file's types; and `system/reload-defs` let go of a signature that a
 top-level call declares when the call names it inside a map.
+
+**2026-12-30 — KI-490: a refused socket is closed before its error is sent.** Found by a red CI run of a test that opens the same port again.

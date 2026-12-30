@@ -16,6 +16,13 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-490 — A refused socket still held its port when its error arrived ✅ fixed 2026-12-30
+
+At the system's limit on open connections the poll refuses a new listener or UDP socket, and `tcp/listen` or `udp/open` raises (KI-452). The
+reactor sent that answer and then dropped the socket, so a caller that tried the same port again at once could find it taken, by the socket
+just refused: 11 to 14 times in 2,000 for UDP. CI met it once, in a test that opens the port again. The reactor drops the socket first.
+Guard: `host::net::refused_socket_tests::a_refused_sockets_port_is_free_when_the_error_arrives`, red with the old order.
+
 ## KI-489 — A module that raised while loading left no package behind ✅ fixed 2026-12-30
 
 **Symptom.** In a named project, a module of a release bundle (or a std module loaded from its source) that raises as it loads, with the error caught: the

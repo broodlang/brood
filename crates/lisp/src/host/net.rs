@@ -207,6 +207,7 @@ struct Ctl {
 type ListenerSlot = Arc<Mutex<Option<MioListener>>>;
 
 /// Where the reactor says whether it took a new listener or UDP socket ([`start_watching`]).
+/// A refused one is closed first: its owner may try the same port again at once (KI-490).
 type StartAnswer = Sender<std::io::Result<()>>;
 
 fn listener_slot(listener: MioListener) -> ListenerSlot {
@@ -1700,6 +1701,8 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
             let registered = register_listener(id, &listener, registry);
             if registered.is_ok() {
                 conns.insert(id, Rx::Listener { listener, owner });
+            } else {
+                drop(listener); // before the answer: see `StartAnswer`
             }
             let _ = started.send(registered);
         }
@@ -1720,6 +1723,8 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
                         config,
                     },
                 );
+            } else {
+                drop(listener); // before the answer: see `StartAnswer`
             }
             let _ = started.send(registered);
         }
@@ -1765,6 +1770,8 @@ fn handle_cmd(cmd: Cmd, conns: &mut HashMap<u64, Rx>, registry: &mio::Registry) 
             let registered = sync_udp_registration(id, &mut connection, registry);
             if registered.is_ok() {
                 conns.insert(id, Rx::Udp(connection));
+            } else {
+                drop(connection); // before the answer: see `StartAnswer`
             }
             let _ = started.send(registered);
         }
@@ -3259,6 +3266,29 @@ mod refused_socket_tests {
             assert_says_what_to_do(&message, "connection closed");
         }
         refuse(port, false);
+    }
+
+    /// A refused socket is closed by the time its owner hears of it, so the same port can be
+    /// tried again at once. The answer went out first, and now and then the port was still
+    /// taken, by the socket just refused.
+    #[test]
+    fn a_refused_sockets_port_is_free_when_the_error_arrives() {
+        let mut interp = crate::Interp::new();
+        for call in ["tcp/listen", "udp/open"] {
+            // Held for UDP and TCP alike by nobody else while the rounds run: each round
+            // binds it anew, and a port another program took says so in every round after.
+            let port = free_port();
+            let listening = format!("({call} \"127.0.0.1\" {port})");
+            refuse(port, true);
+            let taken = (0..2_000)
+                .filter(|_| outcome(&mut interp, &listening).contains("in use"))
+                .count();
+            refuse(port, false);
+            assert_eq!(
+                taken, 0,
+                "{call}: the port was still taken in {taken} rounds"
+            );
+        }
     }
 
     /// A connection accepted and then refused by the poll is closed: its owner hears
