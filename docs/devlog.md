@@ -5852,3 +5852,5 @@ bignum queued 4,755 → 2,087. A 320,000-digit integer sent in 0.03 ms, from 54.
 **2026-12-30 — A param holding an integer past `i64` is not compiled as a small one.** The tier-time sample read a bignum's `Tag`, which is `Int`,
 and carried it in an `i64` register that refuses it at every entry: sixteen deopts, a second lowering, and then a run at one of two speeds
 (1,370M or 1,590M instructions for 200,000 sends). It stays boxed now: 1,350M every time. Arithmetic over bignums costs what it did, or 0.3-0.6% less.
+
+**2026-12-30 — KI-495: a NaN no longer leaves a list of ratios unsorted.** `compare` called a ratio equal to NaN; every other number is below it.

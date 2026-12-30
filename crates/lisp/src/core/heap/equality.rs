@@ -56,6 +56,21 @@ fn float_total_cmp(x: f64, y: f64) -> std::cmp::Ordering {
     }
 }
 
+/// How every exact number orders against `f` where `f` is no finite number, else `None`: below
+/// NaN, which sorts LAST as in [`float_total_cmp`], and inside ±∞. The one place this is
+/// answered: the ratio arm once had its own answer, `Equal` for NaN, and one NaN left a list
+/// of ratios unsorted (KI-495).
+fn any_exact_number_cmp(f: f64) -> Option<std::cmp::Ordering> {
+    use std::cmp::Ordering;
+    if f.is_nan() || f == f64::INFINITY {
+        Some(Ordering::Less)
+    } else if f == f64::NEG_INFINITY {
+        Some(Ordering::Greater)
+    } else {
+        None
+    }
+}
+
 /// Order a bignum against a float for `value_cmp`'s heterogeneous numeric
 /// fallback, **exactly**. A `NaN` float sorts LAST (so the bignum is `Less`), matching
 /// `float_total_cmp`; ±∞ is beyond any finite bignum. Otherwise both
@@ -74,42 +89,20 @@ fn bigint_cmp_float(b: &num_bigint::BigInt, f: f64) -> std::cmp::Ordering {
 /// value. Otherwise compare in base 10: every finite f64 is a dyadic rational,
 /// so its `BigDecimal` form is exact — no rounding either side.
 fn bigdecimal_cmp_float(b: &bigdecimal::BigDecimal, f: f64) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if f.is_nan() {
-        // NaN sorts LAST, so any real value is Less than it — the same total order
-        // `float_total_cmp` gives (KI-75).
-        return Ordering::Less;
-    }
-    if f.is_infinite() {
-        return if f > 0.0 {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        };
+    if let Some(order) = any_exact_number_cmp(f) {
+        return order;
     }
     // Finite f64 always converts (only NaN/∞ fail, handled above).
     b.cmp(&bigdecimal::BigDecimal::try_from(f).expect("finite f64 → BigDecimal"))
 }
 
 /// Order a `BigRational` against a float **exactly** — the ratio-vs-float `value_cmp`
-/// arm. Every finite `f64` is a dyadic rational, so `from_float` is exact; `NaN` is
-/// `Equal` and `±∞` bound everything (mirrors [`bigdecimal_cmp_float`]).
+/// arm. Every finite `f64` is a dyadic rational, so `from_float` is exact.
 fn ratio_cmp_float(r: &num_rational::BigRational, f: f64) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    if f.is_nan() {
-        return Ordering::Equal;
+    if let Some(order) = any_exact_number_cmp(f) {
+        return order;
     }
-    if f.is_infinite() {
-        return if f > 0.0 {
-            Ordering::Less
-        } else {
-            Ordering::Greater
-        };
-    }
-    match num_rational::BigRational::from_float(f) {
-        Some(rf) => r.cmp(&rf),
-        None => Ordering::Equal, // finite handled above, so unreachable
-    }
+    r.cmp(&num_rational::BigRational::from_float(f).expect("finite f64 → BigRational"))
 }
 
 /// Convert an exact `BigDecimal` to the equal `BigRational` (lossless — a decimal

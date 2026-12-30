@@ -16,6 +16,13 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-495 — a NaN left a list of ratios unsorted ✅ fixed 2026-12-30
+
+`compare` promises a total order, in which NaN is last (KI-75). Its ratio-against-float arm answered `Equal` for NaN, which that fix missed:
+`(sort [5/2 nan 1/2])` came back as it was, with no error. Integers, floats, decimals and bignums were right. The float cases with no finite
+value (NaN and the infinities) now have one answer, `any_exact_number_cmp`, which the decimal, bignum, integer and ratio arms share. Guard:
+`comparison_test.blsp` compares every kind of number with every other, in pairs and in threes; red with the old answer put back.
+
 ## KI-494 — `nest check` answered from another directory's verdict ✅ fixed 2026-12-30
 
 A module is looked for in the project, its dependencies, the binary and the directory `nest` was started in. The per-file verdicts (ADR-119)

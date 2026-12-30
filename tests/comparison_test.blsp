@@ -242,3 +242,35 @@
       (is (= v v))
       (is (not (= nan nan)))
       (is (not (= [nan 1] [nan 1]))))))
+
+;; ---- KI-495 -----------------------------------------------------------------------
+;; `compare` answered 0 for a ratio against NaN, so one NaN left a list of ratios unsorted.
+;; Every kind of number against every other, so that no pair is left to its own answer.
+(def tower
+  [-inf
+    -123456789012345678901234567890 -1/3 -0.5 0 0.0 0M 5e-324 1/10 0.1M 0.1 1/3 1/2 0.5 0.5M 1 1.0
+    9007199254740992 9007199254740992.0 9007199254740993 9007199254740993.5M 19/2 1.5M
+    123456789012345678901234567890 1e300 inf nan])
+
+(describe "compare is one total order over every kind of number"
+  (test "each pair is answered both ways alike, and only a NaN equals a NaN"
+    (doseq (left tower)
+      (doseq (right tower)
+        (assert= (compare left right) (- 0 (compare right left)))
+        (when (not (= (math/nan? left) (math/nan? right))) (is (not (= (compare left right) 0)))))))
+  (test "each three are in order"
+    (doseq (left tower)
+      (doseq (middle tower)
+        (doseq (right tower)
+          (when (and (<= (compare left middle) 0) (<= (compare middle right) 0))
+            (is (<= (compare left right) 0)))))))
+  (test "a NaN among ratios does not stop them being sorted"
+    (assert= (take (sort [5/2 nan 1/2 nan 3/2]) 3) (list 1/2 3/2 5/2)))
+  :isolated (test "across processes"
+    (let (parent (self))
+      (doseq (_ (range 8))
+        (send (spawn (fn ()
+                       (receive ([:sort numbers] (send parent [:sorted (take (sort numbers) 3)])))))
+          [:sort [5/2 nan 1/2 nan 3/2]]))
+      (doseq (_ (range 8))
+        (receive ([:sorted numbers] (assert= numbers (list 1/2 3/2 5/2))))))))

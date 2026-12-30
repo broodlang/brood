@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-495 | **`sort` left a list of ratios unsorted when it held a NaN**: `(compare 1/2 nan)` was 0, "equal", where every other number is below NaN | ✅ **fixed** 2026-12-30: one function answers for every exact number |
 | KI-494 | **`nest check` answered from another directory's verdict**: a file that uses a module found beside it was clean from everywhere once it had been checked there, and an edit to that module was not seen | ✅ **fixed** 2026-12-30: a verdict that rests on a module outside the project is not kept |
 | KI-493 | **`reflect/expr-type` wrote some types in a form no `sig` can read**: `nil`, or any string but `""`, came out as a list of every kind joined by a bar | ✅ **fixed** 2026-12-30: a member that leaves a value out is written apart, `(or nil (and string (not "")))` |
 | KI-492 | **A request that could not be written ended a kept HTTP connection, and its caller waited 90 s**: a line break in a header or the target, or a body of the wrong type, to `http/request-on` | ✅ **fixed** 2026-12-30: it raises in the caller, and a connection that is gone is a failure at once |
