@@ -652,6 +652,40 @@ fn exact_numbers_cross_the_wire_into_another_heap() {
     );
 }
 
+/// A number's text is the PEER's spelling, which a forged or careless one may leave unreduced.
+/// It lands on the canonical value: `4/2` is the integer 2 (a `Value::Ratio` is never
+/// integer-valued), `-3/6` is `-1/2`; text that is no number is 0, not a panic of the receiver.
+#[test]
+fn an_oddly_spelled_wire_number_decodes_canonically() {
+    let mut heap = crate::core::heap::Heap::new();
+    for (tag, text, expected) in [
+        (M_RATIO, "4/2", "2"),
+        (M_RATIO, "-3/6", "-1/2"),
+        (M_BIGINT, "7", "7"),
+        (M_RATIO, "1/0", "0"),
+        (M_RATIO, "-3/-6", "0"),
+        (M_RATIO, "1", "0"),
+        (M_BIGINT, "12x", "0"),
+        (M_DECIMAL, "", "0"),
+    ] {
+        let mut frame = vec![tag];
+        put_str(&mut frame, text);
+        let message = decode_msg_at(&mut Cursor::new(frame), 0).unwrap();
+        let number = crate::process::message::from_message(&mut heap, &message);
+        assert_eq!(
+            crate::syntax::printer::print(&heap, number),
+            expected,
+            "{text:?}"
+        );
+        // an integer is an `Int`, whichever tag it came under
+        assert_eq!(
+            matches!(number, crate::core::value::Value::Int(_)),
+            !expected.contains('/'),
+            "{text:?}"
+        );
+    }
+}
+
 #[test]
 fn monitor_name_roundtrips() {
     // The name crosses as a NAME and is re-interned on decode, like a `Send` target.

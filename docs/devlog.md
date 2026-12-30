@@ -5843,3 +5843,8 @@ three renamed functions as well, which tested nothing; it now asks the checker a
 
 **2026-12-30 — KI-494: `nest check` keeps no verdict that rests on a module outside the project.** One found through the current directory was
 replayed in every other, and edits to it were missed.
+
+**2026-12-30 — A decimal, ratio or bignum crosses processes by value.** A message (and a table entry) held each as text, so every send, `table/put`
+and `table/get` printed it and parsed it back. It now holds the number; only the wire between nodes writes text, in the same format as before.
+Instructions per number beyond a small integer's: a decimal queued 2,915 → 486, stored 1,813 → 571, read 1,502 → 311; a ratio queued 3,948 → 564; a
+bignum queued 4,755 → 2,087. A 320,000-digit integer sent in 0.03 ms, from 54. Other messages cost what they did.

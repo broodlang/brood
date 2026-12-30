@@ -19,6 +19,7 @@ use std::io::{self, Cursor, Read, Write};
 use crate::core::blob::SharedBlob;
 use crate::core::value::{self, Symbol};
 use crate::process::{Lane, Message};
+use crate::syntax::digits;
 
 use super::{MAX_FRAME, Target};
 
@@ -635,17 +636,17 @@ fn encode_msg_inner(w: &mut Vec<u8>, m: &Message) -> io::Result<()> {
             w.push(M_INT);
             w.extend_from_slice(&n.to_be_bytes());
         }
-        Message::BigInt(s) => {
+        Message::BigInt(n) => {
             w.push(M_BIGINT);
-            put_str(w, s);
+            put_str(w, &n.to_string());
         }
-        Message::Decimal(s) => {
+        Message::Decimal(n) => {
             w.push(M_DECIMAL);
-            put_str(w, s);
+            put_str(w, &n.to_string());
         }
-        Message::Ratio(s) => {
+        Message::Ratio(n) => {
             w.push(M_RATIO);
-            put_str(w, s);
+            put_str(w, &n.to_string());
         }
         Message::Float(f) => {
             w.push(M_FLOAT);
@@ -899,6 +900,12 @@ fn decode_msg_at(r: &mut Cursor<Vec<u8>>, depth: u32) -> io::Result<Message> {
     }
 }
 
+/// A number read from its text. Text that is no number comes only from a corrupt or forged
+/// frame, and is 0, not a panic of the receiver.
+fn number_or_zero<T>(number: Option<T>, wrap: impl FnOnce(Box<T>) -> Message) -> Message {
+    number.map_or(Message::Int(0), |number| wrap(Box::new(number)))
+}
+
 fn decode_msg_at_inner(r: &mut Cursor<Vec<u8>>, depth: u32) -> io::Result<Message> {
     if depth >= MAX_DECODE_DEPTH {
         return Err(io::Error::new(
@@ -911,9 +918,9 @@ fn decode_msg_at_inner(r: &mut Cursor<Vec<u8>>, depth: u32) -> io::Result<Messag
         M_FALSE => Message::Bool(false),
         M_TRUE => Message::Bool(true),
         M_INT => Message::Int(get_i64(r)?),
-        M_BIGINT => Message::BigInt(get_str(r)?),
-        M_DECIMAL => Message::Decimal(get_str(r)?),
-        M_RATIO => Message::Ratio(get_str(r)?),
+        M_BIGINT => number_or_zero(digits::integer(&get_str(r)?, 10), Message::BigInt),
+        M_DECIMAL => number_or_zero(digits::decimal(&get_str(r)?), Message::Decimal),
+        M_RATIO => number_or_zero(digits::ratio(&get_str(r)?), Message::Ratio),
         M_FLOAT => Message::Float(f64::from_bits(get_u64(r)?)),
         M_STR => Message::Str(get_str(r)?),
         M_SYM => Message::Sym(get_sym(r)?),

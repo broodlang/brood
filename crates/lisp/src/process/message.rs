@@ -30,19 +30,14 @@ pub enum Message {
     Nil,
     Bool(bool),
     Int(i64),
-    /// An arbitrary-precision integer (a value outside the i64 range), sent as
-    /// its decimal string — a portable form that round-trips across nodes (which
-    /// have independent heaps) without a custom byte layout. The receiver's
-    /// `from_message` parses it and `int_from_bigint`-normalizes it.
-    BigInt(String),
-    /// An arbitrary-precision base-10 decimal, sent as its canonical decimal
-    /// string (mirrors [`Message::BigInt`]) — a portable form that round-trips
-    /// across nodes without a custom byte layout. The receiver's `from_message`
-    /// parses it back into a `Value::Decimal`.
-    Decimal(String),
-    /// An exact rational, sent as its `num/den` string (mirrors [`Message::Decimal`]).
-    /// The receiver's `from_message` parses it back into a `Value::Ratio`.
-    Ratio(String),
+    /// An integer outside the i64 range, by value. Between nodes it travels as its decimal
+    /// text, which `dist::wire` writes and reads; so do the two below. Boxed, as they are: the
+    /// commonest messages hold none, and every message is as large as its widest variant.
+    BigInt(Box<num_bigint::BigInt>),
+    /// An arbitrary-precision base-10 decimal.
+    Decimal(Box<bigdecimal::BigDecimal>),
+    /// An exact rational.
+    Ratio(Box<num_rational::BigRational>),
     Float(f64),
     /// A small string sent inline by deep copy. Used for strings below
     /// [`crate::core::blob::SHARED_BLOB_THRESHOLD`] (where atomic refcount
@@ -197,13 +192,18 @@ pub(crate) fn positioned_lists(message: &Message) -> usize {
 /// ([`crate::process::pressure`]), so a shared blob counts in full for every holder. Walks
 /// with an explicit stack, so a deeply nested message costs no native stack.
 pub(crate) fn message_bytes(message: &Message) -> usize {
+    let digits_bytes = |number: &num_bigint::BigInt| number.bits() as usize / 8 + 32;
     let mut total = 0usize;
     let mut pending = vec![message];
     while let Some(next) = pending.pop() {
         total += std::mem::size_of::<Message>();
         match next {
-            Message::BigInt(text) | Message::Decimal(text) | Message::Ratio(text) => {
-                total += text.capacity()
+            Message::BigInt(number) => total += digits_bytes(number),
+            Message::Decimal(number) => {
+                total += digits_bytes(&number.as_bigint_and_scale().0);
+            }
+            Message::Ratio(number) => {
+                total += digits_bytes(number.numer()) + digits_bytes(number.denom());
             }
             Message::Str(text) => total += text.capacity(),
             Message::StrShared(blob) | Message::Bytes(blob) => total += blob.len(),
@@ -321,9 +321,9 @@ impl Clone for Message {
             Message::Nil => Message::Nil,
             Message::Bool(b) => Message::Bool(*b),
             Message::Int(n) => Message::Int(*n),
-            Message::BigInt(s) => Message::BigInt(s.clone()),
-            Message::Decimal(s) => Message::Decimal(s.clone()),
-            Message::Ratio(s) => Message::Ratio(s.clone()),
+            Message::BigInt(n) => Message::BigInt(n.clone()),
+            Message::Decimal(n) => Message::Decimal(n.clone()),
+            Message::Ratio(n) => Message::Ratio(n.clone()),
             Message::Float(f) => Message::Float(*f),
             Message::Str(s) => Message::Str(s.clone()),
             Message::StrShared(b) => Message::StrShared(Arc::clone(b)),
@@ -751,18 +751,17 @@ fn copy_value_inner<T: CopyTarget>(
         Value::Keyword(s) => target.leaf(|_| v, || Message::Keyword(s)),
         Value::Ref(n) => target.leaf(|_| v, || Message::Ref(n)),
         Value::Pid { node, id } => target.leaf(|_| v, || Message::Pid { node, id }),
-        // Numbers ship as their canonical string (`num/den` for a ratio).
         Value::BigInt(id) => target.leaf(
             |dst| dst.int_from_bigint(src.bigint(id).clone()),
-            || Message::BigInt(src.bigint(id).to_string()),
+            || Message::BigInt(Box::new(src.bigint(id).clone())),
         ),
         Value::Decimal(id) => target.leaf(
             |dst| dst.alloc_decimal(src.decimal(id).clone()),
-            || Message::Decimal(src.decimal(id).to_string()),
+            || Message::Decimal(Box::new(src.decimal(id).clone())),
         ),
         Value::Ratio(id) => target.leaf(
             |dst| dst.alloc_ratio(src.ratio(id).clone()),
-            || Message::Ratio(src.ratio(id).to_string()),
+            || Message::Ratio(Box::new(src.ratio(id).clone())),
         ),
         // Raw bytes ship their Arc<SharedBlob> by reference (no byte copy). Byte-clean.
         Value::Bytes(id) => target.leaf(
@@ -1707,24 +1706,11 @@ fn from_message_inner(heap: &mut Heap, m: &Message, depth: u32) -> Value {
         Message::Nil => Value::nil(),
         Message::Bool(b) => Value::boolean(*b),
         Message::Int(n) => Value::int(*n),
-        Message::BigInt(s) => match crate::syntax::digits::integer(s, 10) {
-            // Normalize through `int_from_bigint` so a value that (against the
-            // sender's invariant) fits i64 still demotes to `Int`.
-            Some(n) => heap.int_from_bigint(n),
-            // A malformed decimal string can only come from a corrupt/forged
-            // wire frame; fall back to 0 rather than panic the receiver.
-            None => Value::int(0),
-        },
-        Message::Decimal(s) => match crate::syntax::digits::decimal(s) {
-            Some(n) => heap.alloc_decimal(n),
-            // A malformed decimal string can only come from a corrupt/forged
-            // wire frame; fall back to 0 rather than panic the receiver.
-            None => Value::int(0),
-        },
-        Message::Ratio(s) => match crate::syntax::digits::ratio(s) {
-            Some(n) => heap.alloc_ratio(n),
-            None => Value::int(0),
-        },
+        // Both put a value a peer spelled oddly in its canonical form: an integer that fits an
+        // i64 is an `Int`, and so is a ratio over one.
+        Message::BigInt(n) => heap.int_from_bigint((**n).clone()),
+        Message::Decimal(n) => heap.alloc_decimal((**n).clone()),
+        Message::Ratio(n) => heap.alloc_ratio((**n).clone()),
         Message::Float(f) => Value::float(*f),
         Message::Sym(s) => Value::symbol(*s),
         Message::Keyword(s) => Value::keyword(*s),
@@ -2385,32 +2371,25 @@ mod positioned_list_tests {
 }
 
 #[cfg(test)]
-mod ratio_decode_tests {
-    use super::{Message, from_message};
-    use crate::core::heap::Heap;
-    use crate::core::value::Value;
+mod number_size_tests {
+    use super::{Message, message_bytes};
 
-    /// A ratio off the wire is the PEER's spelling — a forged or careless one may be
-    /// unreduced. Decoding must land on the canonical value: `4/2` is the integer 2 (a
-    /// `Value::Ratio` is never integer-valued), `-3/6` is `-1/2`, and what is no fraction of
-    /// Brood's, as one over zero, does not panic the receiver.
+    /// A queued number counts its digits, so a mailbox of large ones is seen under memory
+    /// pressure; each part of a ratio counts.
     #[test]
-    fn an_unreduced_wire_ratio_decodes_canonically() {
-        let mut heap = Heap::new();
-        let whole = from_message(&mut heap, &Message::Ratio("4/2".to_string()));
-        assert!(
-            matches!(whole, Value::Int(2)),
-            "\"4/2\" must decode to the integer 2"
-        );
-        let half = from_message(&mut heap, &Message::Ratio("-3/6".to_string()));
-        match half {
-            Value::Ratio(id) => assert_eq!(heap.ratio(id).to_string(), "-1/2"),
-            _ => panic!("\"-3/6\" must decode to the ratio -1/2"),
-        }
-        // Malformed: the documented fallback, not a panic.
-        for text in ["1/0", "-3/-6", "1", ""] {
-            let malformed = from_message(&mut heap, &Message::Ratio(text.to_string()));
-            assert!(matches!(malformed, Value::Int(0)), "{text:?}");
+    fn a_large_number_is_counted_by_its_digits() {
+        let large = num_bigint::BigInt::from(1) << 80_000u32;
+        let bytes = 10_000;
+        let one = num_bigint::BigInt::from(1);
+        let whole = message_bytes(&Message::BigInt(Box::new(large.clone())));
+        assert!((bytes..bytes + 200).contains(&whole), "{whole}");
+        let decimal = bigdecimal::BigDecimal::new(large.clone(), 2);
+        let decimal = message_bytes(&Message::Decimal(Box::new(decimal)));
+        assert!((bytes..bytes + 200).contains(&decimal), "{decimal}");
+        for (numerator, denominator) in [(large.clone(), one.clone()), (one, large)] {
+            let ratio = num_rational::BigRational::new_raw(numerator, denominator);
+            let ratio = message_bytes(&Message::Ratio(Box::new(ratio)));
+            assert!((bytes..bytes + 200).contains(&ratio), "{ratio}");
         }
     }
 }
