@@ -1128,6 +1128,14 @@ not a header, or does not read: the load itself reports a malformed one."
         (includes? (error-message e) *require-cycle*) (throw e)
         else (%require-each-quietly (rest modules) (assoc failed (->string (first modules)) e))))))
 
+;; Call `thunk` with package `prefix` (a symbol; nil for none) the one whose modules are being
+;; loaded (ADR-070): what it declares and refers to roots there. The enclosing package is back
+;; whether `thunk` returns or raises; loads nest, and a host outlives a module that fails.
+(defn %in-package (prefix thunk)
+  (let (enclosing (%set-package-context prefix
+                    (when prefix (get *package-modules-of* (->string prefix)))))
+    (try (thunk) (finally (%set-package-context (first enclosing) (second enclosing))))))
+
 ;; `%require-force`'s body, split out only so the dynamic binding above wraps every branch.
 (defn- %require-force-in (key)
   ;; `key`'s embedded source. If a bare key isn't embedded directly, resolve it to the
@@ -1256,13 +1264,10 @@ not a header, or does not read: the load itself reports a malformed one."
       ;; std (a dep loads from disk — `%builtin-module?` answers false), and std namespaces are
       ;; never packages, so the check is a no-op there.
         (do
-          (let (prefix (%bundle-module-package load-key)
-                prev (if prefix
-                       (%set-package-context prefix (get *package-modules-of* (->string prefix)))
-                       (%set-package-context nil nil)))
-            (%with-header-deps src
-              (fn () (%load-module-source src (%builtin-module-file load-key))))
-            (%set-package-context (first prev) (second prev)))
+          (%in-package (%bundle-module-package load-key)
+            (fn ()
+              (%with-header-deps src
+                (fn () (%load-module-source src (%builtin-module-file load-key))))))
           (provide key)
           ;; Reached by resolving a bare name to the embedded rooted key `pkg/key`: mark the
           ;; rooted key loaded too, so the run-bundle load-all loop, requiring `pkg/key`
@@ -1290,9 +1295,7 @@ not a header, or does not read: the load itself reports a malformed one."
       ;; `foo.blsp`). On a miss, fall back to the co-located scan (ADR-223) — a module
       ;; declared beside others in a file whose name it does not share, in a nameless
       ;; project or a bare run. Only the miss pays for the scan.
-        (let (path (or (%require-find (str key ".blsp") *load-path*)
-                     (%require-find-colocated key)
-                     (%package-file-of-short key))
+        (let (path (%unregistered-module-file key)
               ;; The file may be a named project's module, registered ROOTED (`app/util`,
               ;; ADR-070) and perhaps loaded already under that name: a bare `(require 'util)`
               ;; then evaluated the file a second time, rebinding every definition over
@@ -1320,6 +1323,13 @@ not a header, or does not read: the load itself reports a malformed one."
     (when (and (not (empty? owners)) (empty? (rest owners)))
       (get *module-files* (str (first owners) "/" (->string key))))))
 
+(defn- %unregistered-module-file (key)
+  ;; The file of a module that no registry holds under `key`: its own on the load path, one that
+  ;; declares it beside others, or a dependency's in a folder. Raises where two files declare it.
+  (or (%require-find (str key ".blsp") *load-path*)
+    (%require-find-colocated key)
+    (%package-file-of-short key)))
+
 (defn- %module-of-file (path)
   "The rooted name of the project module `*module-files*` registers at `path`, or nil."
   (fold (seq *module-files*)
@@ -1336,9 +1346,7 @@ not a header, or does not read: the load itself reports a malformed one."
       path (file/slurp path)
       embedded (%builtin-module embedded)
       else
-        (let (found (or (%require-find (str key ".blsp") *load-path*)
-                      (%require-find-colocated key)
-                      (%package-file-of-short key)))
+        (let (found (%unregistered-module-file key))
           (when found (file/slurp found))))))
 
 (defn %enter-module (mod)
@@ -1366,8 +1374,8 @@ the import table, which is the process's own and is not kept with a loaded modul
   "Could `require-one` find module `mod` — WITHOUT loading it? Every place
 `%require-force-in` looks, in its order: a module already provided or loading, a baked-in
 std module (or a dependency's, by its bare name), an installed image's section, a named
-project's `*module-files*`, `<mod>.blsp` on the load path, and a file on the load path that
-declares it. `beside` (a directory, or nil) is searched too, since a script loads its
+project's `*module-files*`, `<mod>.blsp` on the load path, a file on the load path that
+declares it, and a dependency's by its short name. `beside` (a directory, or nil) is searched too, since a script loads its
 siblings by path; a sibling that declares other modules only (a project's `app/util`, in the
 `util.blsp` beside it) does not provide `util`. The checker asks this of a qualified
 reference `mod/name` whose module is not loaded: a module nothing could ever load is a
@@ -1379,7 +1387,6 @@ misspelling (`net/http/post` for `http/post`), not a module defined dynamically.
       (not (nil? (%bundle-resolve-bare key)))
       (not (nil? (%image-section-for key)))
       (contains? *module-files* key)
-      (not (nil? (%require-find (str key ".blsp") *load-path*)))
       ;; a sibling `<mod>.blsp` provides `mod` unless it declares other modules only: in a
       ;; project, `src/app/util.blsp` beside the checked file is `app/util`, whose names are
       ;; `app/util/…`, so a `util/…` reference there is unbound whatever loads
@@ -1390,7 +1397,7 @@ misspelling (`net/http/post` for `http/post`), not a module defined dynamically.
       ;; Two files declaring it is an error at load, but the module is there to find.
       ;; check-allow :discarded-catch — a probe: the duplicate is `require`'s to report
       (check-allow :discarded-catch
-        (try (not (nil? (%require-find-colocated key))) (catch _ true))))))
+        (try (not (nil? (%unregistered-module-file key))) (catch _ true))))))
 
 ;; A package (dependency or root project) may not take a name the standard library
 ;; already owns. Its name becomes a load-time package prefix (ADR-070), so a package
@@ -1421,9 +1428,8 @@ load-time (`require`) guards.
 
 ;; Load a dependency module file `path` under package `key`'s context (ADR-070): set
 ;; the active prefix + intra-package module set so the file's `%in-ns`/`(:use …)`
-;; root, load it, then RESTORE the enclosing context on both the normal and error
-;; paths (a dep may be required mid-load of another dep, so contexts nest). The
-;; prefix is the rooted key's first segment (package local names are single-segment).
+;; root, and load it ([[%in-package]]). The prefix is the rooted key's first segment
+;; (package local names are single-segment).
 (defn- %require-force-package (key path)
   (let (prefix (symbol (first (string/split key "/"))))
     ;; Refuse a package whose name the standard library owns, BEFORE touching the
@@ -1437,14 +1443,9 @@ load-time (`require`) guards.
         (->string prefix)
         "' module namespace) — a package cannot take this "
         "name; rename the package"))
-    (let (modules (get *package-modules-of* (->string prefix))
-          prev (%set-package-context prefix modules))
-      (try
-        (do (%with-header-deps-of path (fn () (reflect/load path))) (provide key))
-        (catch e
-          (do (%set-package-context (first prev) (second prev)) (throw e))))
-      (%set-package-context (first prev) (second prev))
-      key)))
+    (%in-package prefix
+      (fn () (%with-header-deps-of path (fn () (reflect/load path))) (provide key)))
+    key))
 
 ;; ---- waiting for someone else's in-flight load (a per-module requester queue) ----
 ;;

@@ -384,6 +384,11 @@
       (is (try
             (do (require-one 'shared-dup) false)
             (catch e (includes? (str (error-message e)) "more than one"))))))
+  (test "a dependency's module in a folder is findable by its short name, as it loads by it"
+    (assert= false (%module-findable? 'kit-in-a-folder nil))
+    (%registry-update! '*module-files* :assoc ["findkit/kit-in-a-folder"] "/nonexistent/kit.blsp")
+    (%registry-update! '*package-modules-of* :assoc ["findkit"] '(kit-in-a-folder))
+    (assert= true (%module-findable? 'kit-in-a-folder nil)))
   (test "a file that changes after a miss is read again: what it declared is not kept past it"
     ;; Asked as the checker asks (`%module-findable?`): `require-one` in a named project finds
     ;; modules through its registry and never scans.

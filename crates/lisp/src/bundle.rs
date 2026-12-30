@@ -315,11 +315,6 @@ fn mounted_state() -> &'static Result<Option<Bundle>, String> {
     })
 }
 
-/// Mount the bundle in `bytes` — a release file, or just its archive and footer — as
-/// this process's own, for a host with no executable to read one from: a browser tab
-/// (the `brood-tab` wasm build) fetches the game's bundle and hands it over before the
-/// first `require`. An error when `bytes` is not a bundle, or when a bundle (or the
-/// executable's lack of one) is already mounted.
 /// The bundle in `bytes` — a release file, or its archive and footer alone.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Bundle, String> {
     let (start, length) = footer(bytes).ok_or("not a brood bundle (no bundle footer)")?;
@@ -327,6 +322,11 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Bundle, String> {
         .ok_or_else(|| "the archive does not parse".to_string())
 }
 
+/// Mount the bundle in `bytes` — a release file, or just its archive and footer — as
+/// this process's own, for a host with no executable to read one from: a browser tab
+/// (the `brood-tab` wasm build) fetches the game's bundle and hands it over before the
+/// first `require`. An error when `bytes` is not a bundle, or when a bundle (or the
+/// executable's lack of one) is already mounted.
 pub fn mount_bytes(bytes: &[u8]) -> Result<(), String> {
     let bundle = parse_bytes(bytes)?;
     MOUNTED

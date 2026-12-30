@@ -89,8 +89,7 @@ trigger, docs/type-soundness-reload.md).")
   (let (package (package-of files))
     (if (nil? package)
       (thunk)
-      (let (before (%set-package-context (symbol package) (get *package-modules-of* package)))
-        (try (thunk) (finally (%set-package-context (first before) (second before))))))))
+      (%in-package (symbol package) thunk))))
 
 (defn publish (files load)
   "Call `load`, which loads the changed `files` again, under their package's context, and bump the
