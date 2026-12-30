@@ -5799,3 +5799,12 @@ for a texture too wide for any card, which takes the same path; a card really ou
 more, in a job nothing waits for, so a missing runner holds up no other platform.
 
 **2026-12-30 — `seq/some?`.** The bare `any?` by the name one looks for beside `seq/find`: an alias asked for, for convenience, which calls `any?` and walks nothing itself.
+
+**2026-12-30 — The head of a request has a minute.** A client that sent its head a byte at a time held a connection of `http/serve` for as long as it liked, since the
+only limit was on the time between two pieces. `http/*head-timeout-ms*` (60 s) is the whole head's, and the connection is dropped at it. The server reads through
+`tcp/read-until` and `tcp/read-n` now, and its own two readers are gone.
+
+**2026-12-30 — KI-487: a function goes by its number only while it is its own.** The number native code is shared under says at which relocation of the shared region it is
+right, so a running function the collector passed by adopts nothing and publishes nothing. No arm grew for it.
+
+**2026-12-30 — `nest deploy` says which files were saved after the check.** The arguments of its `string/join` were the wrong way round, and it answered with an error about types.

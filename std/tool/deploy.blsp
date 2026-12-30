@@ -23,7 +23,7 @@
     (cond
       (not (= root asked-root)) (str "it runs the project in " root ", not " asked-root)
       (= project/*loaded-mtimes* {}) "it is still starting"
-      (not (empty? unchecked)) (str "changed since the check: " (string/join ", " unchecked))
+      (not (empty? unchecked)) (str "changed since the check: " (string/join unchecked ", "))
       else nil)))
 
 (defn- answer (root asked-root checked)

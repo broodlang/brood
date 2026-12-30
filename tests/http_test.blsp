@@ -369,7 +369,7 @@
 (describe "http: a connection that cannot be made is a failure, not a raise"
   (test "nothing listening"
     (let (listener (tcp/listen "127.0.0.1" 0)
-          port (tcp/local-port listener)
+          port (or (tcp/local-port listener) 0)
           _ (tcp/close listener)
           response (http/fetch (str "http://127.0.0.1:" port "/")))
       (is (failure? response))
@@ -542,6 +542,56 @@
           (let (got (drain c))
             (tcp/close c)
             (assert= (count got) 0)))))))
+
+(defn- accepted-from (client-work)
+  "The server's end of a connection whose other end runs `client-work` on its socket, and stays open."
+  (let (listener (listen 0)
+        port (or (tcp/local-port listener) 0)
+        _ (spawn (let (client (tcp/connect "127.0.0.1" port))
+                   (client-work client)
+                   (receive ([:tcp-closed ^client] nil))))
+        sock (receive ([:tcp-accept ^listener sock] sock) (after test/*wait-ms* :timeout)))
+    (tcp/set-binary sock true)
+    (tcp/controlling-process sock (self))
+    sock))
+
+(describe "http: how much and how long a request is read"
+  (test "a head sent a byte at a time is given up on at http/*head-timeout-ms*"
+    ;; Each byte comes well inside the stall limit. Left to it, the head ends after 3 s.
+    (let (sock (accepted-from (fn (client)
+                                (tcp/send client "GET / HTTP/1.0\r\nX: ")
+                                (drip client 150))))
+      (assert= nil (binding (http/*head-timeout-ms* 300) (read-request sock)))
+      (tcp/close sock)))
+  (test "a head that ends past http/*max-head-bytes* is answered 431"
+    (let (sock (accepted-from (fn (client)
+                                (tcp/send client
+                                  (str "GET / HTTP/1.0\r\nX: " (string/repeat "x" 300) "\r\n\r\n"))))
+          refusal (binding (http/*max-head-bytes* 100) (read-request sock)))
+      (assert= 431 (get refusal :status))
+      (tcp/close sock)))
+  (test "a body that began with the head is read to its length, and no further"
+    (let (began (os/now)
+          sock (accepted-from (fn (client)
+                                (tcp/send client
+                                  "POST / HTTP/1.0\r\nContent-Length: 10\r\n\r\n01234")
+                                (proc/sleep 100)
+                                (tcp/send client "56789")))
+          request (read-request sock))
+      (is (string/ends-with? (if (bytes? request) (string/bytes-> request) "refused")
+            "\r\n\r\n0123456789"))
+      ;; waiting for more than the length ends at the stall limit, 15 s
+      (is (< (- (os/now) began) 10000))
+      (tcp/close sock))))
+
+(defn- drip (sock left)
+  "Send a byte every 20 ms, `left` of them, and then the end of the head."
+  (receive
+    ([:tcp-closed ^sock] nil)
+    (after 20
+      (if (= left 0)
+        (tcp/send sock "\r\n\r\n")
+        (do (tcp/send sock "x") (drip sock (dec left)))))))
 
 (describe "http: a binary RESPONSE body survives byte-faithfully (client side)"
   ;; The client reads in binary mode (ADR-141), so a response body that isn't

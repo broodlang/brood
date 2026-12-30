@@ -1,0 +1,20 @@
+;; tests/deploy_test.blsp — why a running program refuses `nest deploy` (the round trip between
+;; two processes is crates/nest/tests/deploy.rs).
+
+(defmodule deploy-test
+  (:use test)
+  (:use-internals deploy :only [refusal]))
+
+(purge-stale-temp "brood-deploy-")
+
+(describe "deploy: a file saved after the check"
+  (test "is refused, and named"
+    (let (root (temp-dir "brood-deploy-")
+          source (path/join root "src" "app.blsp"))
+      (file/mkdir (path/join root "src"))
+      (file/spit source "(defmodule app)\n")
+      (binding (project/*source-paths* ["src"]
+                project/*loaded-mtimes* {"another.blsp" 1})
+        (assert= (str "changed since the check: " source) (refusal root root {}))
+        (assert= nil (refusal root root {source (file/mtime source)})))
+      (file/rmdir root))))

@@ -39,6 +39,11 @@ Brood."
 ;; size limits below: `(def http/*read-timeout-ms* 60000)` to wait longer.
 (def *read-timeout-ms* 15000)
 
+;; How long a request's head may take from its first wait to its blank line, however steadily
+;; it comes. The stall limit above starts again with each byte, so a client sending one every
+;; few seconds could hold a connection for as long as it liked.
+(defdyn http/*head-timeout-ms* 60000)
+
 ;; How long the client (`request`, `fetch`, `post`) waits for a server that says nothing,
 ;; before the first byte or between two. `:timeout-ms` in a request's `opts` is that one's own.
 (def *response-timeout-ms* 30000)
@@ -51,9 +56,10 @@ Brood."
 (defdyn http/*max-response-bytes* (* 64 1024 1024))
 
 ;; ---- reading one request off the wire --------------------------------------
-;; Bytes arrive as [:tcp sock data] messages (the socket is owned by *this*
-;; process — the per-connection handler). Accumulate until the head terminator,
-;; then top up to Content-Length if a body is declared.
+;; Bytes arrive as [:tcp sock data] messages (the socket is owned by *this* process — the
+;; per-connection handler, in binary mode): `tcp/read-until` the end of the head, then
+;; `tcp/read-n` the rest of a declared body. The head is decoded for parsing; the body stays
+;; raw `bytes`, so a binary payload round-trips faithfully.
 
 ;; A request head larger than this without its terminator is a bad/hostile
 ;; request (slow-loris memory guard) — give up rather than buffer forever. A head that
@@ -65,46 +71,6 @@ Brood."
 ;; declaring more is answered 413 BEFORE any of its body is read. Rebind with `binding` around
 ;; `serve` for an upload endpoint.
 (defdyn http/*max-body-bytes* (* 8 1024 1024))
-
-;; The socket is in binary mode, so `[:tcp …]` chunks are `bytes` values: accumulate
-;; in a reversed chunk list, scan with `bytes-index-of`. The head is ASCII (decoded
-;; for parsing); the body stays raw `bytes` so a binary payload round-trips faithfully.
-;; `chunks` is the chunks in reverse, `have` their running byte total, and `tail` the
-;; last (byte-length marker - 1) bytes accumulated — so a marker straddling a chunk
-;; boundary is still found while each inbound chunk is scanned exactly once, against
-;; `[tail | chunk]`. ONE `bytes/append`, at return.
-;;
-;; ADR-142 fixed the *scan* half of this with a start offset but still rebuilt the
-;; whole buffer per chunk, which is the same O(head²) in copying — the slow-loris
-;; amplifier had moved from scanning to memcpy rather than gone away.
-(defn- http-read-until (sock chunks have tail marker)
-  (if (> have http/*max-head-bytes*)
-    nil
-    (receive
-      ([:tcp ^sock d]
-        (let (probe (bytes/append tail d) k (math/max 0 (- (count marker) 1)) pn (count probe))
-          (if (bytes/index-of probe marker)
-            (apply bytes/append (reverse (cons d chunks)))
-            (http-read-until sock
-              (cons d chunks)
-              (+ have (count d))
-              (if (<= pn k) probe (bytes/slice probe (- pn k) pn))
-              marker))))
-      ([:tcp-closed ^sock] (if (= have 0) nil (apply bytes/append (reverse chunks))))
-      (after *read-timeout-ms* (if (= have 0) nil (apply bytes/append (reverse chunks)))))))
-
-;; Body read, O(n): collect chunks in a list (O(1) per chunk) and join **once** at
-;; the end — never re-copy the growing buffer per chunk (that `(bytes/append acc d)`
-;; loop is O(n²), which a large upload turns pathological). `chunks` is the reversed
-;; chunk list (head first), `have` the bytes gathered so far, `target` the total to
-;; reach (head end + Content-Length).
-(defn- http-read-to-length (sock chunks have target)
-  (if (>= have target)
-    (apply bytes/append (reverse chunks))
-    (receive
-      ([:tcp ^sock d] (http-read-to-length sock (cons d chunks) (+ have (count d)) target))
-      ([:tcp-closed ^sock] (apply bytes/append (reverse chunks)))
-      (after *read-timeout-ms* (apply bytes/append (reverse chunks))))))
 
 ;; The response a request the server refuses to read is answered with.
 (defn- http-refusal (status message)
@@ -128,42 +94,46 @@ Brood."
     (_ false)))
 
 (defn- http-read-raw (sock)
-  ;; `http-read-until` returns whatever it accumulated on EOF/timeout even
-  ;; without the terminator (a peer that half-sends a head then drops), so the
-  ;; marker can be absent (-1) here. Treat a missing terminator as a malformed /
-  ;; incomplete request → nil, so the caller closes the socket cleanly — NOT
-  ;; `(subbytes head 0 -1)`, which threw and killed the connection's worker
-  ;; process (leaking the fd) on a truncated head. A remotely-triggerable crash.
-  ;; A nil `head` (the peer went away) reads as empty bytes: no marker, so nil.
-  ;;
-  ;; Everything that decides whether to read a body is settled from the head alone,
-  ;; before a byte of the body is read: a head that is not UTF-8, framing the server
-  ;; does not speak, and a body over `http/*max-body-bytes*` each come back as the
-  ;; refusal `response` to answer with.
-  (let (head (or (http-read-until sock nil 0 #b"" #b"\r\n\r\n") #b"")
-        marker (bytes/index-of head #b"\r\n\r\n"))
-    (if (nil? marker)
-      nil
-      (let (head-text (http-decode-head (bytes/slice head 0 marker)))
-        (cond
-          (> marker http/*max-head-bytes*) (http-refusal 431 "the request head is too large")
-          (nil? head-text) (http-refusal 400 "the request head is not UTF-8")
-          (not (http-request-line? (first (string/split head-text "\r\n"))))
-            (http-refusal 400 "the request line is not METHOD TARGET HTTP/VERSION")
-          else
-            (match (http-body-framing head-text)
-              ([:refuse status message] (http-refusal status message))
-              ([:length 0] head)
-              ([:length length]
-                (if (> length http/*max-body-bytes*)
-                  (http-refusal 413
-                    (str "the body is over the server's limit of " http/*max-body-bytes* " bytes"))
-                  ;; `head` already holds everything read so far (incl. any body bytes in
-                  ;; the chunk that completed the header); seed the chunk list with it.
-                  (http-read-to-length sock
-                    (list head)
-                    (count head)
-                    (+ marker 4 length))))))))))
+  ;; nil for a client that went away, stalled, took too long over the head or sent too much
+  ;; of one without ending it: the caller closes the socket, and there is nobody to answer.
+  (match (tcp/read-until sock
+           "\r\n\r\n"
+           {:timeout-ms *read-timeout-ms*
+            :deadline-ms http/*head-timeout-ms*
+            :max-bytes (+ http/*max-head-bytes* 4)})
+    ([:too-large got]
+      (when (bytes/index-of got #b"\r\n\r\n") (http-refusal 431 "the request head is too large")))
+    ([:closed _] nil)
+    ([:timeout _] nil)
+    ([head rest] (http-read-body sock head rest))))
+
+(defn- http-read-body (sock head rest)
+  ;; `head` through its blank line, `rest` what came after it. Everything that decides whether
+  ;; to read a body is settled from the head alone, before more of the body is read: a head
+  ;; that is not UTF-8, framing the server does not speak, and a body over
+  ;; `http/*max-body-bytes*` each come back as the refusal `response` to answer with.
+  (let (head-text (http-decode-head (bytes/slice head 0 (- (count head) 4))))
+    (cond
+      (nil? head-text) (http-refusal 400 "the request head is not UTF-8")
+      (not (http-request-line? (first (string/split head-text "\r\n"))))
+        (http-refusal 400 "the request line is not METHOD TARGET HTTP/VERSION")
+      else
+        (match (http-body-framing head-text)
+          ([:refuse status message] (http-refusal status message))
+          ([:length length]
+            (cond
+              (> length http/*max-body-bytes*)
+                (http-refusal 413
+                  (str "the body is over the server's limit of " http/*max-body-bytes* " bytes"))
+              (>= (count rest) length) (bytes/append head rest)
+              ;; a body cut short is handed on as far as it came
+              else
+                (bytes/append head
+                  rest
+                  (match (tcp/read-n sock (- length (count rest)) {:timeout-ms *read-timeout-ms*})
+                    ([:closed got] got)
+                    ([:timeout got] got)
+                    ([wanted surplus] (bytes/append wanted surplus))))))))))
 
 (defn read-request (sock:socket -> any)
   "Read one HTTP request from `sock` (owned by the calling process): the head
