@@ -5790,3 +5790,7 @@ it: 60 MB took 13.4 s, now 65 ms, and an endless one is a `failure` at `http/*ma
 
 **2026-12-30 — A request that may have been acted on is not sent again (KI-485).** `http/request-on` repeated any request that failed on a reused socket, a POST too. It
 is sent again only when none of it was written; else it is a `failure`, and repeating it is the caller's to decide.
+**2026-12-30 — A graphics card with no room ends no window (KI-485).** The window's own textures (an app's, a picture's, a page of glyphs) are made inside error scopes:
+one the card refuses is not kept, and the app is told once, `[:display-degraded {:what :texture …}]`. A kernel's library hears which texture or buffer did not fit, with its
+size, and a frame says out of memory before what was refused because of it. `BROOD_GUI_GPU_MEMORY=N` prints each texture of N MB or more a library makes. The guard asks
+for a texture too wide for any card, which takes the same path; a card really out of memory is not in a test.

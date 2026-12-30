@@ -536,6 +536,7 @@ impl GpuWindow {
             glyphs: HashMap::new(),
             px_glyphs: HashMap::new(),
             textures: HashMap::new(),
+            not_made: HashSet::new(),
             pictures: PictureTextures::default(),
             viewport_layout,
             effects: None,

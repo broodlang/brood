@@ -89,7 +89,7 @@ use run_cache::*;
 use setup::*;
 use shaders::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -254,6 +254,9 @@ pub struct GpuWindow {
     /// (font, glyph, size) → its atlas slot, as `glyphs`.
     px_glyphs: HashMap<cosmic_text::CacheKey, Option<AtlasGlyph>>,
     textures: HashMap<u32, GpuTexture>,
+    /// What the card did not make, each reported once (`not_made`): a picture it has no room
+    /// for is asked for again every frame.
+    not_made: HashSet<String>,
     /// The pictures `[:image …]` ops drew, each uploaded once per size it is drawn at.
     pictures: PictureTextures,
     viewport_layout: wgpu::BindGroupLayout,
@@ -436,8 +439,30 @@ impl GpuWindow {
 
     /// An empty `w`×`h` RGBA8 texture on the device, with the bind
     /// group the textured pipeline samples it through — by the nearest sampler, or the linear
-    /// one for a smooth `filter`.
+    /// one for a smooth `filter`. Or why the card made none: it is out of memory, or refuses the
+    /// size. An error the device keeps for no one ends the window's thread, and every window
+    /// with it; the card being full is no reason for that.
     fn create_texture(
+        &self,
+        w: u32,
+        h: u32,
+        filter: TextureFilter,
+    ) -> Result<(wgpu::Texture, wgpu::BindGroup), String> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let made = self.create_texture_unchecked(w, h, filter);
+        let refused = pollster::block_on(refused.pop());
+        let memory = pollster::block_on(memory.pop());
+        // (out of memory first: what the card refuses of a texture it never made follows from it)
+        match memory.or(refused) {
+            Some(error) => Err(format!(
+                "no texture of {w} × {h} on the graphics card: {error}"
+            )),
+            None => Ok(made),
+        }
+    }
+
+    fn create_texture_unchecked(
         &self,
         w: u32,
         h: u32,
@@ -511,7 +536,15 @@ impl GpuWindow {
         if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
             return;
         }
-        let (texture, bind_group) = self.create_texture(w, h, filter);
+        let (texture, bind_group) = match self.create_texture(w, h, filter) {
+            Ok(made) => made,
+            Err(why) => {
+                // (what was kept under the handle is not this picture: a sprite of it draws nothing)
+                self.textures.remove(&tex);
+                self.not_made(&format!("texture {tex}: {why}"));
+                return;
+            }
+        };
         match filter {
             TextureFilter::Nearest => self.write_rgba(&texture, 0, 0, rgba, w, h),
             TextureFilter::Smooth => {
@@ -519,6 +552,14 @@ impl GpuWindow {
             }
         }
         self.keep_texture(tex, texture, bind_group, filter);
+    }
+
+    /// The card did not make `what`: the window goes on without it, and its app is told, once
+    /// for each (ADR-636).
+    fn not_made(&mut self, what: &str) {
+        if self.not_made.insert(what.to_string()) {
+            crate::host::gui::backend::report_degraded("texture", what, None);
+        }
     }
 
     /// Keep `texture` as the app's texture `tex`.
@@ -576,7 +617,14 @@ impl GpuWindow {
             return Some(*id);
         }
         // resampled to exactly the drawn pixels already, so nearest maps texel to pixel
-        let (texture, bind_group) = self.create_texture(width, height, TextureFilter::Nearest);
+        let (texture, bind_group) = match self.create_texture(width, height, TextureFilter::Nearest)
+        {
+            Ok(made) => made,
+            Err(why) => {
+                self.not_made(&format!("a picture: {why}"));
+                return None;
+            }
+        };
         self.write_rgba(&texture, 0, 0, scaled.as_raw(), width, height);
         let pictures = &mut self.pictures;
         let id = pictures.next_id;

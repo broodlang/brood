@@ -289,7 +289,9 @@ impl Host {
         let lent = kept.lent.take();
         drop(kept);
         drop(lent);
-        match (failed, refused.or(memory)) {
+        // (out of memory before what was refused: a texture the card had no room for is then
+        // refused wherever it is used, and that says nothing of why)
+        match (failed, memory.or(refused)) {
             (Some(why), _) => Err(why),
             (None, Some(error)) => Err(error.to_string()),
             (None, None) if status != 0 => Err(format!("it returned {status}")),
@@ -322,6 +324,36 @@ impl Host {
                     self.compiled(|| self.compute_pipeline(label.as_deref(), layout, &stage))?;
                 return Ok(self.kept().things.put(Thing::ComputePipeline(pipeline)));
             }
+            // The card's memory: a buffer or texture it has no room for is not made, and the
+            // library hears why, with the size it asked for, in place of a thing that every
+            // later use of is refused.
+            Make::Buffer(buffer) => {
+                let size = buffer.size;
+                let made = self.roomed(|| {
+                    self.device
+                        .create_buffer(&buffer.map_label(|label| label.as_deref()))
+                });
+                let buffer = made.map_err(|why| format!("a buffer of {size} bytes: {why}"))?;
+                return Ok(self.kept().things.put(Thing::Buffer(buffer)));
+            }
+            Make::Texture(texture) => {
+                let (size, levels) = (texture.size, texture.mip_level_count);
+                let made = self.roomed(|| {
+                    self.device
+                        .create_texture(&texture.map_label_and_view_formats(
+                            |label| label.as_deref(),
+                            |formats| &formats[..],
+                        ))
+                });
+                let texture = made.map_err(|why| {
+                    format!(
+                        "a texture of {} × {} × {}, {levels} level(s), {:?}: {why}",
+                        size.width, size.height, size.depth_or_array_layers, texture.format
+                    )
+                })?;
+                said_if_large(&texture);
+                return Ok(self.kept().things.put(Thing::Texture(texture)));
+            }
             other => other,
         };
         let device = &self.device;
@@ -332,17 +364,6 @@ impl Host {
                     label: label.as_deref(),
                     source: wgpu::ShaderSource::Wgsl(source.as_str().into()),
                 }))
-            }
-            Make::Buffer(buffer) => {
-                Thing::Buffer(device.create_buffer(&buffer.map_label(|label| label.as_deref())))
-            }
-            Make::Texture(texture) => {
-                Thing::Texture(device.create_texture(
-                    &texture.map_label_and_view_formats(
-                        |label| label.as_deref(),
-                        |formats| &formats[..],
-                    ),
-                ))
             }
             Make::View { texture, view } => Thing::View(
                 kept.texture(*texture)?
@@ -420,8 +441,11 @@ impl Host {
                     entries: &entries,
                 }))
             }
-            Make::DrawPipeline(_) | Make::ComputePipeline { .. } => {
-                unreachable!("compiled above")
+            Make::DrawPipeline(_)
+            | Make::ComputePipeline { .. }
+            | Make::Buffer(_)
+            | Make::Texture(_) => {
+                unreachable!("made above")
             }
             Make::Encoder(label) => Thing::Encoder(device.create_command_encoder(
                 &wgpu::CommandEncoderDescriptor {
@@ -432,6 +456,16 @@ impl Host {
         Ok(kept.things.put(thing))
     }
 
+    /// What `make` makes, or that the card is out of memory for it.
+    fn roomed<Made>(&self, make: impl FnOnce() -> Made) -> Answer<Made> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let made = make();
+        match pollster::block_on(memory.pop()) {
+            Some(error) => Err(error.to_string()),
+            None => Ok(made),
+        }
+    }
+
     /// The pipeline `compile` makes, or why the device refused it. A device keeps its errors for the
     /// thread they came from, and a library may compile on threads of its own, where no frame hears one.
     fn compiled<Pipeline>(&self, compile: impl FnOnce() -> Answer<Pipeline>) -> Answer<Pipeline> {
@@ -440,7 +474,7 @@ impl Host {
         let pipeline = compile();
         let refused = pollster::block_on(refused.pop());
         let memory = pollster::block_on(memory.pop());
-        match refused.or(memory) {
+        match memory.or(refused) {
             Some(error) => Err(error.to_string()),
             None => pipeline,
         }
@@ -1262,4 +1296,44 @@ unsafe extern "C" fn pass_timestamp(
         }
         Ok(())
     });
+}
+
+/// About how many bytes of the card `texture` takes: every level and sample of it, by its
+/// format's texel (a depth format's as four bytes where it says none).
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let size = texture.size();
+    let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+    let (wide, high) = texture.format().block_dimensions();
+    let level = |level: u32| {
+        let side = |whole: u32, block: u32| u64::from((whole >> level).max(1).div_ceil(block));
+        side(size.width, wide) * side(size.height, high) * texel
+    };
+    (0..texture.mip_level_count()).map(level).sum::<u64>()
+        * u64::from(size.depth_or_array_layers)
+        * u64::from(texture.sample_count())
+}
+
+/// With `BROOD_GUI_GPU_MEMORY` set to a number of megabytes: each texture a library makes of at
+/// least that much is said on standard error, for finding what fills a card.
+fn said_if_large(texture: &wgpu::Texture) {
+    static LEAST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let least = LEAST.get_or_init(|| {
+        std::env::var("BROOD_GUI_GPU_MEMORY")
+            .ok()
+            .and_then(|megabytes| megabytes.parse::<u64>().ok())
+    });
+    let bytes = texture_bytes(texture);
+    if least.is_some_and(|least| bytes >= least << 20) {
+        let size = texture.size();
+        eprintln!(
+            "[gui-gpu] texture {} MB: {} × {} × {}, {} level(s), {} sample(s), {:?}",
+            bytes >> 20,
+            size.width,
+            size.height,
+            size.depth_or_array_layers,
+            texture.mip_level_count(),
+            texture.sample_count(),
+            texture.format()
+        );
+    }
 }
