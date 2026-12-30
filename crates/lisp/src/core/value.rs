@@ -1063,6 +1063,15 @@ impl Value {
     pub fn set(id: MapId) -> Value {
         Value::Set(id)
     }
+    /// A map's entries as another kind over the same backing store (a failure, a record, an
+    /// opaque value). Any other value is itself.
+    pub(crate) fn with_fields_as(self, wrap: impl FnOnce(MapId) -> Value) -> Value {
+        match self {
+            Value::Map(id) => wrap(id),
+            other => other,
+        }
+    }
+
     /// Wrap a CHAMP node id as a **failure** — the same backing store as a map,
     /// tagged as its own kind. The fields are the map's entries (always at least
     /// `:message`). See [`Value::Failure`].

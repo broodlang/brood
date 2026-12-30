@@ -1663,6 +1663,18 @@ fn from_message_timed(heap: &mut Heap, m: &Message) -> Value {
     }
 }
 
+/// The map a message's `entries` stand for.
+fn map_from_entries(heap: &mut Heap, entries: &[(Message, Message)], depth: u32) -> Value {
+    let mut pairs = Vec::with_capacity(entries.len());
+    for (key, value) in entries {
+        pairs.push((
+            from_message_nested(heap, key, depth + 1),
+            from_message_nested(heap, value, depth + 1),
+        ));
+    }
+    heap.map_from_pairs(pairs)
+}
+
 /// Rebuild a container's element, `depth` levels below the message's root. The root
 /// made sure of room ([`grow`]); below it the stack is re-checked every 32 levels — the
 /// rule [`copy_value`] uses on the way in — rather than at every nested container, which
@@ -1774,53 +1786,15 @@ fn from_message_inner(heap: &mut Heap, m: &Message, depth: u32) -> Value {
             heap.alloc_vector(vals)
         }
         Message::Failure(entries) => {
-            let mut pairs = Vec::with_capacity(entries.len());
-            for (k, v) in entries {
-                pairs.push((
-                    from_message_nested(heap, k, depth + 1),
-                    from_message_nested(heap, v, depth + 1),
-                ));
-            }
-            match heap.map_from_pairs(pairs) {
-                Value::Map(id) => Value::failure(id),
-                other => other,
-            }
+            map_from_entries(heap, entries, depth).with_fields_as(Value::failure)
         }
         Message::Record(rid, entries) => {
-            let mut pairs = Vec::with_capacity(entries.len());
-            for (k, v) in entries {
-                pairs.push((
-                    from_message_nested(heap, k, depth + 1),
-                    from_message_nested(heap, v, depth + 1),
-                ));
-            }
-            match heap.map_from_pairs(pairs) {
-                Value::Map(id) => Value::record(*rid, id),
-                other => other,
-            }
+            map_from_entries(heap, entries, depth).with_fields_as(|id| Value::record(*rid, id))
         }
         Message::Opaque(rid, entries) => {
-            let mut pairs = Vec::with_capacity(entries.len());
-            for (k, v) in entries {
-                pairs.push((
-                    from_message_nested(heap, k, depth + 1),
-                    from_message_nested(heap, v, depth + 1),
-                ));
-            }
-            match heap.map_from_pairs(pairs) {
-                Value::Map(id) => Value::opaque(*rid, id),
-                other => other,
-            }
+            map_from_entries(heap, entries, depth).with_fields_as(|id| Value::opaque(*rid, id))
         }
-        Message::Map(entries) => {
-            let mut pairs = Vec::with_capacity(entries.len());
-            for (k, v) in entries {
-                let k = from_message_nested(heap, k, depth + 1);
-                let v = from_message_nested(heap, v, depth + 1);
-                pairs.push((k, v));
-            }
-            heap.map_from_pairs(pairs)
-        }
+        Message::Map(entries) => map_from_entries(heap, entries, depth),
         Message::Set(items) => {
             let mut elems = Vec::with_capacity(items.len());
             for item in items {

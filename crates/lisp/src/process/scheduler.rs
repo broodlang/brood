@@ -1201,34 +1201,17 @@ pub fn report_blocked_wait_liveness(heap: &mut Heap) {
 ///
 /// [`report_gen_liveness`]: crate::core::heap::Heap::report_gen_liveness
 fn report_parked_liveness() {
-    // Nothing parked → skip the O(all-processes) walk below (the common case under a
-    // fan-out drain, where it was an O(processes²) lock storm).
-    if parked_count() == 0 {
-        return;
-    }
-    // Snapshot the **parked** processes only, filtering on the lock-free `status` cell,
-    // so only parked mailboxes are locked. A racy status read is harmless (re-inspected
-    // next attempt). Never hold REGISTRY across a per-mailbox lock — hence the collect.
     // A parked process's heap is quiescent and shares the runtime `Arc`, so its
     // `report_gen_liveness` writes the shared drain ack map on its own behalf.
-    let parked: Vec<(u64, Arc<Mailbox>)> = REGISTRY
-        .entries()
-        .into_iter()
-        .filter(|(_, mb)| mb.status.load(Ordering::Relaxed) == ST_WAITING)
-        .collect();
-    for (pid, mailbox) in parked {
-        let mut state = crate::core::sync::lock(&mailbox.state);
-        if let Some(proc) = state.waiter.as_mut() {
-            proc.heap.report_gen_liveness(pid);
-            // Found pinning the drain through its data: copy that data out here and report
-            // again (`Heap::rehome_drain_pins`). A parked process does not collect until it
-            // wakes, and a server parked for good would otherwise pin the drain for good. Its
-            // heap is quiescent and held under this lock, as the report relies on too.
-            if proc.heap.rehome_drain_pins(&mut [], &mut []) {
-                proc.heap.report_gen_liveness(pid);
-            }
+    for_each_parked(|pid, heap| {
+        heap.report_gen_liveness(pid);
+        // Found pinning the drain through its data: copy that data out here and report
+        // again (`Heap::rehome_drain_pins`). A parked process does not collect until it
+        // wakes, and a server parked for good would otherwise pin the drain for good.
+        if heap.rehome_drain_pins(&mut [], &mut []) {
+            heap.report_gen_liveness(pid);
         }
-    }
+    });
 }
 
 /// Is the currently-draining RUNTIME generation dead — has *every* live process
@@ -1268,7 +1251,7 @@ pub fn old_gen_drained(heap: &Heap) -> bool {
 /// is armed or the generation isn't drained yet.
 pub fn free_drained_gen(heap: &Heap) -> bool {
     // Snapshot the drain identity (epoch + generation) ONCE and carry it into the free,
-    // which re-validates it under the aging gate. Reading the drained generation separately after
+    // which re-validates it under the aging gate. Reading the generation separately after
     // validating was the TOCTOU: another process can complete the free, end the drain and
     // arm a new one for the *other* generation in between, leaving this call to free a
     // generation that is neither drained nor dead. See `Heap::free_runtime_gen`.
@@ -1290,24 +1273,34 @@ pub fn free_drained_gen(heap: &Heap) -> bool {
     freed
 }
 
-/// After a generation is freed, have every parked process let go of it
-/// ([`Heap::release_replaced_gens`]): a parked process reaches no safepoint, and its read
-/// cache would keep the freed generation's slab alive for as long as it stays parked.
-fn release_parked_gens() {
+/// Visit every parked process's heap, quiescent and held under its mailbox's lock.
+fn for_each_parked(mut visit: impl FnMut(u64, &mut Heap)) {
+    // Nothing parked → skip the O(all-processes) walk below (the common case under a
+    // fan-out drain, where it was an O(processes²) lock storm).
     if parked_count() == 0 {
         return;
     }
+    // Filtered on the lock-free `status` cell, so only parked mailboxes are locked. A racy
+    // status read is harmless (re-inspected next attempt). Never hold REGISTRY across a
+    // per-mailbox lock — hence the collect.
     let parked: Vec<(u64, Arc<Mailbox>)> = REGISTRY
         .entries()
         .into_iter()
         .filter(|(_, mailbox)| mailbox.status.load(Ordering::Relaxed) == ST_WAITING)
         .collect();
-    for (_, mailbox) in parked {
+    for (pid, mailbox) in parked {
         let mut state = crate::core::sync::lock(&mailbox.state);
-        if let Some(proc) = state.waiter.as_mut() {
-            proc.heap.release_replaced_gens();
+        if let Some(process) = state.waiter.as_mut() {
+            visit(pid, &mut process.heap);
         }
     }
+}
+
+/// After a generation is freed, have every parked process let go of it
+/// ([`Heap::release_replaced_gens`]): a parked process reaches no safepoint, and its read
+/// cache would keep the freed generation's slab alive for as long as it stays parked.
+fn release_parked_gens() {
+    for_each_parked(|_, heap| heap.release_replaced_gens());
 }
 
 /// Are we currently running inside a **green** (spawned) process — as opposed to the

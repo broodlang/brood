@@ -143,6 +143,44 @@ pub(super) fn pair_slab_bases(
     (nursery, b.block_params(based)[0])
 }
 
+/// The slab slot of a LOCAL vector handle with payload `payload`: base + index * stride. The
+/// payload's age bit (61) picks the slab, nursery or old, and its low 32 bits are the index.
+/// The base is fetched at each read, so an earlier safepoint that moved the slab cannot leave
+/// it stale.
+fn local_vector_slot(
+    b: &mut FunctionBuilder,
+    payload: cranelift_codegen::ir::Value,
+    funcs: Funcs,
+) -> cranelift_codegen::ir::Value {
+    let age = b.ins().ushr_imm_s(payload, 61);
+    let (young, old, based) = (b.create_block(), b.create_block(), b.create_block());
+    b.append_block_param(based, funcs.ptr_ty);
+    b.ins().brif(age, old, &[], young, &[]);
+    b.switch_to_block(young);
+    let young_base = nursery_vector_base(b, funcs);
+    b.ins().jump(based, &[BlockArg::Value(young_base)]);
+    b.switch_to_block(old);
+    let old_base = old_vector_base(b, funcs);
+    b.ins().jump(based, &[BlockArg::Value(old_base)]);
+    b.switch_to_block(based);
+    let slab_base = b.block_params(based)[0];
+    let slab_index = b.ins().band_imm_s(payload, 0xFFFF_FFFFi64);
+    let offset = b.ins().imul_imm_s(slab_index, VS::JIT_STRIDE);
+    b.ins().iadd(slab_base, offset)
+}
+
+/// The address of frame slot `slot` on the operand stack.
+pub(super) fn slot_address(
+    b: &mut FunctionBuilder,
+    slot: i64,
+    f: Frame,
+) -> cranelift_codegen::ir::Value {
+    let roots_base = b.use_var(f.rb_var);
+    let index = b.ins().iadd_imm_s(f.base, slot);
+    let offset = b.ins().imul_imm_s(index, STRIDE);
+    b.ins().iadd(roots_base, offset)
+}
+
 /// Load frame slot `slot`'s three words.
 fn load_slot_words(
     b: &mut FunctionBuilder,
@@ -150,10 +188,7 @@ fn load_slot_words(
     f: Frame,
 ) -> [cranelift_codegen::ir::Value; 3] {
     note_frame_read(slot, f);
-    let roots_base = b.use_var(f.rb_var);
-    let index = b.ins().iadd_imm_s(f.base, slot as i64);
-    let offset = b.ins().imul_imm_s(index, STRIDE);
-    let address = b.ins().iadd(roots_base, offset);
+    let address = slot_address(b, slot as i64, f);
     let trusted = MemFlagsData::trusted();
     let word0 = b.ins().load(types::I64, trusted, address, 0);
     let word1 = b
@@ -477,10 +512,7 @@ fn slot_tag_and_payload(
         return (b.ins().ireduce(types::I8, words[0]), words[1]);
     }
     note_frame_read(k, f);
-    let roots_base = b.use_var(f.rb_var);
-    let index = b.ins().iadd_imm_s(f.base, k as i64);
-    let offset = b.ins().imul_imm_s(index, STRIDE);
-    let address = b.ins().iadd(roots_base, offset);
+    let address = slot_address(b, k as i64, f);
     let trusted = MemFlagsData::trusted();
     let tag = b.ins().load(types::I8, trusted, address, 0);
     let payload = b
@@ -889,10 +921,7 @@ pub(super) fn store_int(
         f.nslots
     );
     let (tag_byte, payload) = box_scalar(b, v);
-    let roots_base = b.use_var(f.rb_var);
-    let idx = b.ins().iadd_imm_s(f.base, k);
-    let off = b.ins().imul_imm_s(idx, STRIDE);
-    let addr = b.ins().iadd(roots_base, off);
+    let addr = slot_address(b, k, f);
     let tag = b.ins().iconst(types::I64, tag_byte as i64);
     b.ins().store(MemFlagsData::trusted(), tag, addr, 0);
     b.ins().store(
@@ -913,17 +942,8 @@ pub(super) fn copy_value(b: &mut FunctionBuilder, src: i64, dst: i64, f: Frame) 
         f.nslots
     );
     note_frame_read(src as usize, f);
-    let roots_base = b.use_var(f.rb_var);
-    let saddr = {
-        let i = b.ins().iadd_imm_s(f.base, src);
-        let o = b.ins().imul_imm_s(i, STRIDE);
-        b.ins().iadd(roots_base, o)
-    };
-    let daddr = {
-        let i = b.ins().iadd_imm_s(f.base, dst);
-        let o = b.ins().imul_imm_s(i, STRIDE);
-        b.ins().iadd(roots_base, o)
-    };
+    let saddr = slot_address(b, src, f);
+    let daddr = slot_address(b, dst, f);
     let mut off = 0i32;
     while (off as i64) < STRIDE {
         let w = b
@@ -1023,10 +1043,7 @@ pub(super) fn store_words(
         "[jit-slot] store_words slot {dst} >= nslots {}",
         f.nslots
     );
-    let roots_base = b.use_var(f.rb_var);
-    let i = b.ins().iadd_imm_s(f.base, dst);
-    let o = b.ins().imul_imm_s(i, STRIDE);
-    let addr = b.ins().iadd(roots_base, o);
+    let addr = slot_address(b, dst, f);
     b.ins().store(MemFlagsData::trusted(), w[0], addr, 0);
     b.ins()
         .store(MemFlagsData::trusted(), w[1], addr, PAYLOAD_OFFSET as i32);
@@ -1861,26 +1878,7 @@ pub(super) fn vector_ref(
         }
     }
     b.switch_to_block(c2);
-    // age bit 61 selects the slab base (read per read, like the const-index
-    // inline — safe across any prior safepoint).
-    let age = b.ins().ushr_imm_s(vec[1], 61);
-    let is_old = b.ins().icmp_imm_s(IntCC::NotEqual, age, 0);
-    let nb2 = b.create_block();
-    let ob2 = b.create_block();
-    let based = b.create_block();
-    b.append_block_param(based, fu.ptr_ty);
-    b.ins().brif(is_old, ob2, &[], nb2, &[]);
-    b.switch_to_block(nb2);
-    let bn2 = nursery_vector_base(b, fu);
-    b.ins().jump(based, &[BlockArg::Value(bn2)]);
-    b.switch_to_block(ob2);
-    let bo2 = old_vector_base(b, fu);
-    b.ins().jump(based, &[BlockArg::Value(bo2)]);
-    b.switch_to_block(based);
-    let sbase = b.block_params(based)[0];
-    let vidx = b.ins().band_imm_s(vec[1], 0xFFFF_FFFFi64);
-    let soff = b.ins().imul_imm_s(vidx, VS::JIT_STRIDE);
-    let local_slot = b.ins().iadd(sbase, soff);
+    let local_slot = local_vector_slot(b, vec[1], fu);
     b.ins().jump(decode, &[BlockArg::Value(local_slot)]);
     b.switch_to_block(decode);
     let slotp = b.block_params(decode)[0];
@@ -2592,27 +2590,7 @@ pub(super) fn inline_vec_ref(
         }
     }
     b.switch_to_block(c2);
-    // Age bit 61 (0=nursery, 1=old) selects which slab base to fetch. Fetch it per-read
-    // so a prior safepoint that moved the slab can't leave it stale.
-    let age = b.ins().ushr_imm_s(w1, 61);
-    let is_old = b.ins().icmp_imm_s(IntCC::NotEqual, age, 0);
-    let nb = b.create_block();
-    let ob = b.create_block();
-    let merge = b.create_block();
-    b.append_block_param(merge, ptr_ty);
-    b.ins().brif(is_old, ob, &[], nb, &[]);
-    b.switch_to_block(nb);
-    let bn = nursery_vector_base(b, funcs);
-    b.ins().jump(merge, &[BlockArg::Value(bn)]);
-    b.switch_to_block(ob);
-    let bo = old_vector_base(b, funcs);
-    b.ins().jump(merge, &[BlockArg::Value(bo)]);
-    b.switch_to_block(merge);
-    let base = b.block_params(merge)[0];
-    // Slot pointer: base + slab_index * stride. slab_index = low 32 bits.
-    let vidx = b.ins().band_imm_s(w1, 0xFFFF_FFFFi64);
-    let slot_off = b.ins().imul_imm_s(vidx, VS::JIT_STRIDE);
-    let local_slot = b.ins().iadd(base, slot_off);
+    let local_slot = local_vector_slot(b, w1, funcs);
     b.ins().jump(decode, &[BlockArg::Value(local_slot)]);
     b.switch_to_block(decode);
     let slot_ptr = b.block_params(decode)[0];
@@ -2817,23 +2795,7 @@ pub(super) fn vector_storage(
         None => b.ins().jump(asks, &[]),
     };
     b.switch_to_block(local);
-    let age = b.ins().ushr_imm_s(vec[1], 61);
-    let young = b.create_block();
-    let old = b.create_block();
-    let based = b.create_block();
-    b.append_block_param(based, funcs.ptr_ty);
-    b.ins().brif(age, old, &[], young, &[]);
-    b.switch_to_block(young);
-    let young_base = nursery_vector_base(b, funcs);
-    b.ins().jump(based, &[BlockArg::Value(young_base)]);
-    b.switch_to_block(old);
-    let old_base = old_vector_base(b, funcs);
-    b.ins().jump(based, &[BlockArg::Value(old_base)]);
-    b.switch_to_block(based);
-    let slab_base = b.block_params(based)[0];
-    let slab_index = b.ins().band_imm_s(vec[1], 0xFFFF_FFFFi64);
-    let slot_offset = b.ins().imul_imm_s(slab_index, VS::JIT_STRIDE);
-    let local_slot = b.ins().iadd(slab_base, slot_offset);
+    let local_slot = local_vector_slot(b, vec[1], funcs);
     b.ins().jump(slotted, &[BlockArg::Value(local_slot)]);
     b.switch_to_block(slotted);
     let slot = b.block_params(slotted)[0];

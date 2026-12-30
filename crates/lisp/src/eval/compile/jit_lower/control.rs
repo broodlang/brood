@@ -38,9 +38,6 @@ use crate::core::value::jit_layout::{PAYLOAD_OFFSET, TAG_BOOL, TAG_FAILURE};
 use cranelift_codegen::ir::{Block, BlockArg, InstBuilder, MemFlagsData, condcodes::IntCC, types};
 use cranelift_frontend::FunctionBuilder;
 
-/// The size of a `Value` in bytes — the frame-slot stride in `roots`.
-const STRIDE: i64 = std::mem::size_of::<crate::core::value::Value>() as i64;
-
 /// One not-yet-typed control edge into a leader: the edge block the branch already
 /// targets (empty until `resolve_edges` fills it), the operand stack crossing it, and
 /// the repr each entry would cross as, decided when the branch was emitted.
@@ -360,10 +357,7 @@ pub(super) fn emit_jump_if_false(
             let (tagv, payload) = match cond {
                 Op::Slot(k) => {
                     super::emit::note_frame_read(k, frame);
-                    let roots_base = b.use_var(frame.rb_var);
-                    let i = b.ins().iadd_imm_s(frame.base, k as i64);
-                    let o = b.ins().imul_imm_s(i, STRIDE);
-                    let addr = b.ins().iadd(roots_base, o);
+                    let addr = super::emit::slot_address(b, k as i64, frame);
                     let t8 = b.ins().load(types::I8, MemFlagsData::trusted(), addr, 0);
                     let tagv = b.ins().uextend(types::I64, t8);
                     let pl = b.ins().load(

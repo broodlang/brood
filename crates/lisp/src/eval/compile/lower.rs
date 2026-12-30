@@ -824,6 +824,25 @@ pub fn prim_apply_int_step(op: PrimOp, a: i64, b: i64) -> Option<i64> {
     }
 }
 
+/// What `name` is bound to, a contract shim over it looked through where the shim declares
+/// `(number -> result)`, which it can never refuse. None for a shim that declares anything else.
+fn numeric_wrapper(heap: &Heap, name: Symbol, result: &str) -> Option<Value> {
+    let bound = heap.env_get(heap.global(), name)?;
+    match crate::builtins::contracts::shim_original(heap, bound) {
+        Some(original)
+            if crate::builtins::contracts::declares_arrow(
+                heap,
+                name,
+                &["number", "->", result],
+            ) =>
+        {
+            Some(original)
+        }
+        Some(_) => None,
+        None => Some(bound),
+    }
+}
+
 /// Resolve a 1-arg call head `h` to a core inlinable [`PrimOp1`], or `None` if it
 /// isn't one. Unlike [`resolve_prim`] there's no passthrough hop: `first`/`rest`
 /// are bound directly to their natives. Read against the live global env, so a
@@ -852,21 +871,7 @@ pub(crate) fn resolve_prim1(heap: &Heap, h: Symbol) -> Option<PrimOp1> {
     // that narrows the argument) keeps the call, since the inline would then skip a check
     // that can fail. A changed declaration rebinds the name, so the epoch guard re-reads it.
     if symbol_is_sqrt(h) {
-        let bound = heap.env_get(heap.global(), h)?;
-        let wrapper = match crate::builtins::contracts::shim_original(heap, bound) {
-            Some(original)
-                if crate::builtins::contracts::declares_arrow(
-                    heap,
-                    h,
-                    &["number", "->", "float"],
-                ) =>
-            {
-                original
-            }
-            Some(_) => return None,
-            None => bound,
-        };
-        return match wrapper.unpack() {
+        return match numeric_wrapper(heap, h, "float")?.unpack() {
             ValueRef::Fn(id) if is_canonical_sqrt_wrapper(heap, id) => Some(PrimOp1::Sqrt),
             _ => None,
         };
@@ -877,21 +882,7 @@ pub(crate) fn resolve_prim1(heap: &Heap, h: Symbol) -> Option<PrimOp1> {
     // neither, and is looked through (~1 800 instructions a call armed, 2026-12-26); any
     // other declaration keeps the call.
     if symbol_is_abs(h) {
-        let bound = heap.env_get(heap.global(), h)?;
-        let wrapper = match crate::builtins::contracts::shim_original(heap, bound) {
-            Some(original)
-                if crate::builtins::contracts::declares_arrow(
-                    heap,
-                    h,
-                    &["number", "->", "number"],
-                ) =>
-            {
-                original
-            }
-            Some(_) => return None,
-            None => bound,
-        };
-        return match wrapper.unpack() {
+        return match numeric_wrapper(heap, h, "number")?.unpack() {
             ValueRef::Fn(id) if is_canonical_abs_wrapper(heap, id) => Some(PrimOp1::Abs),
             _ => None,
         };

@@ -930,7 +930,7 @@ impl Heap {
         // concurrently with an aging cycle (which flips `current_gen` and migrates the live
         // image into the other slot) nor with a second freer.
         //
-        // Before this, `free_drained_gen` validated the drain and then read the drained generation
+        // Before this, `free_drained_gen` validated the drain and then read its generation
         // *separately*, and the free itself ran outside `begin_aging`'s CAS. Two processes
         // could both pass the validation and both enter; the first frees and ends the drain,
         // a third then ages — flipping `current_gen` to the just-freed slot and migrating
@@ -939,7 +939,7 @@ impl Heap {
         // points into an empty `boxcar`: `expect("runtime closure handle")`, or a recycled
         // slot read. The shorter variant needs no double-entry at all, only the split read:
         // validate for gen 0, someone else frees and re-arms a drain of gen 1, then
-        // the drained generation returns 1 and this frees a generation that is neither drained nor
+        // the second read answers 1 and this frees a generation that is neither drained nor
         // dead. A milder outcome of the same race — a late `end_gen_drain` clearing a newly
         // armed drain — wedges aging permanently behind the 2-versions-max back-pressure,
         // so the region grows without bound.
@@ -2938,7 +2938,15 @@ fn verify_rt_slabs(s: &CodeSlabs) -> bool {
             {
                 id.index() < nv
             }
-            ValueRef::Map(id) | ValueRef::Set(id) if id.region() == RUNTIME => id.index() < nm,
+            ValueRef::Map(id)
+            | ValueRef::Set(id)
+            | ValueRef::Failure(id)
+            | ValueRef::Record { fields: id, .. }
+            | ValueRef::Opaque { fields: id, .. }
+                if id.region() == RUNTIME =>
+            {
+                id.index() < nm
+            }
             ValueRef::Str(id) if id.region() == RUNTIME => id.index() < ns,
             ValueRef::BigInt(id) if id.region() == RUNTIME => id.index() < nb,
             ValueRef::Decimal(id) if id.region() == RUNTIME => id.index() < nd,

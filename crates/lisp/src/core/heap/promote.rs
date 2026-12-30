@@ -712,26 +712,21 @@ impl Heap {
             }
             Message::Failure(entries) => {
                 let pairs = self.build_shared_entries(entries, build);
-                let local = match self.map_from_pairs(pairs) {
-                    Value::Map(id) => Value::failure(id),
-                    other => other,
-                };
+                let local = self.map_from_pairs(pairs).with_fields_as(Value::failure);
                 self.promote_in(local, &mut build.forward)
             }
             Message::Record(record, entries) => {
                 let pairs = self.build_shared_entries(entries, build);
-                let local = match self.map_from_pairs(pairs) {
-                    Value::Map(id) => Value::record(*record, id),
-                    other => other,
-                };
+                let local = self
+                    .map_from_pairs(pairs)
+                    .with_fields_as(|id| Value::record(*record, id));
                 self.promote_in(local, &mut build.forward)
             }
             Message::Opaque(record, entries) => {
                 let pairs = self.build_shared_entries(entries, build);
-                let local = match self.map_from_pairs(pairs) {
-                    Value::Map(id) => Value::opaque(*record, id),
-                    other => other,
-                };
+                let local = self
+                    .map_from_pairs(pairs)
+                    .with_fields_as(|id| Value::opaque(*record, id));
                 self.promote_in(local, &mut build.forward)
             }
             Message::Set(items) => {
