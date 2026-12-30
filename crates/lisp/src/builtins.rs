@@ -107,6 +107,7 @@ pub(crate) use processes::interrupt_ceiling;
 pub(crate) use modules::{
     every_provided_feature_is_embedded, is_embedded_module, provided_features,
 };
+pub(crate) use numeric::exact_number_op;
 pub(crate) use numeric::{NumericText, classify_numeric_text};
 pub use os::set_script_args;
 pub(crate) use sequences::cons_onto;

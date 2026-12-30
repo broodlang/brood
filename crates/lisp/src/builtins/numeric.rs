@@ -829,6 +829,38 @@ fn ordering(heap: &mut Heap, who: &str, a: Value, b: Value) -> Result<Option<Ord
     })
 }
 
+/// `op` on two exact numbers, for an engine whose guard has proved that the operator is still
+/// the builtin: the kernel function the operator's Brood clause would call, without the call.
+/// No record is an operand, so nothing here runs Brood. `None` when an operand is no exact
+/// number, `op` is no arithmetic, or the kernel raises: the call made in full then raises it
+/// with the frames an error is reported with.
+pub(crate) fn exact_number_op(
+    heap: &mut Heap,
+    op: crate::eval::compile::PrimOp,
+    left: Value,
+    right: Value,
+) -> Option<Value> {
+    use crate::eval::compile::PrimOp;
+    if !both_exact(left, right) {
+        return None;
+    }
+    let kernel = match op {
+        PrimOp::Add => prim_add,
+        PrimOp::Sub => prim_sub,
+        PrimOp::Mul => prim_mul,
+        PrimOp::Div => prim_div,
+        PrimOp::Lt => prim_lt,
+        PrimOp::Le => prim_le,
+        PrimOp::Max => prim_max,
+        PrimOp::Min => prim_min,
+        PrimOp::Rem => remainder,
+        PrimOp::Quot => prim_quot,
+        _ => return None,
+    };
+    let env = heap.global();
+    kernel(&[left, right], env, heap).ok()
+}
+
 pub(super) fn prim_lt(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
     let (a, b) = two(args, "<")?;
     if let Some(redirect) = ordering_redirect(heap, args, "%ord-lt", a, b) {

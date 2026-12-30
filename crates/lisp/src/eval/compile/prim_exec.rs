@@ -242,7 +242,14 @@ pub(crate) fn prim2_inline_exec(
             }
             Ok(None)
         }
-        None => Ok(None), // overflow or other deferred edge → fallback
+        // A bignum, a ratio, a decimal, or two ints whose result is one of those.
+        None => {
+            let answer = crate::builtins::exact_number_op(heap, op, x, y);
+            if answer.is_some() {
+                crate::perf_bump!(prim2_inline);
+            }
+            Ok(answer)
+        }
     }
 }
 

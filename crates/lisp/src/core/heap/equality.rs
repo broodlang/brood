@@ -104,6 +104,67 @@ fn bigint_cmp_float(b: &num_bigint::BigInt, f: f64) -> std::cmp::Ordering {
     bigdecimal_cmp_float(&bigdecimal::BigDecimal::from(b.clone()), f)
 }
 
+/// A decimal's canonical form, `mantissa · 10⁻ˢᶜᵃˡᵉ` with no trailing zero in the mantissa, when
+/// its digits fit an `i64`: what `normalized` answers, without writing the digits out.
+fn small_decimal(decimal: &bigdecimal::BigDecimal) -> Option<(i64, i64)> {
+    let (digits, mut scale) = decimal.as_bigint_and_scale();
+    let mut mantissa = i64::try_from(digits.as_ref()).ok()?;
+    if mantissa == 0 {
+        return Some((0, 0));
+    }
+    while mantissa % 10 == 0 {
+        mantissa /= 10;
+        scale = scale.checked_sub(1)?;
+    }
+    Some((mantissa, scale))
+}
+
+/// Numeric equality of two decimals (`1.5M` = `1.50M`).
+fn decimal_equal(left: &bigdecimal::BigDecimal, right: &bigdecimal::BigDecimal) -> bool {
+    if let (Some(left), Some(right)) = (small_decimal(left), small_decimal(right)) {
+        return left == right;
+    }
+    let ((left_digits, left_scale), (right_digits, right_scale)) =
+        (left.as_bigint_and_scale(), right.as_bigint_and_scale());
+    if left_scale == right_scale {
+        return left_digits == right_digits;
+    }
+    left.normalized() == right.normalized()
+}
+
+/// Order two `mantissa · 10⁻ˢᶜᵃˡᵉ` whose digits fit an `i64` and whose scales are near enough
+/// for `i128`; `None` when they are not.
+fn small_decimal_cmp(
+    left: (&num_bigint::BigInt, i64),
+    right: (&num_bigint::BigInt, i64),
+) -> Option<std::cmp::Ordering> {
+    let mut left_digits = i128::from(i64::try_from(left.0).ok()?);
+    let mut right_digits = i128::from(i64::try_from(right.0).ok()?);
+    let gap = left.1.checked_sub(right.1)?;
+    let factor = 10i128.pow(
+        u32::try_from(gap.unsigned_abs())
+            .ok()
+            .filter(|gap| *gap <= 18)?,
+    );
+    if gap < 0 {
+        left_digits *= factor;
+    } else {
+        right_digits *= factor;
+    }
+    Some(left_digits.cmp(&right_digits))
+}
+
+/// Order two decimals by value.
+fn decimal_cmp(
+    left: &bigdecimal::BigDecimal,
+    right: &bigdecimal::BigDecimal,
+) -> std::cmp::Ordering {
+    let ((left_digits, left_scale), (right_digits, right_scale)) =
+        (left.as_bigint_and_scale(), right.as_bigint_and_scale());
+    small_decimal_cmp((&left_digits, left_scale), (&right_digits, right_scale))
+        .unwrap_or_else(|| left.cmp(right))
+}
+
 /// Order a `BigDecimal` against a float **exactly** — the shared kernel of the
 /// bignum-vs-float and decimal-vs-float `value_cmp` arms. `NaN` sorts LAST (so the
 /// left-hand value is `Less`), matching `float_total_cmp`; ±∞ is beyond any finite
@@ -433,11 +494,20 @@ impl Heap {
             ValueRef::Decimal(id) => {
                 // Distinct fresh tag byte (22). CRITICAL: numerically equal decimals
                 // (`1.5M` / `1.50M`) must hash equal, but BigDecimal's representation
-                // (and hash) differs by scale. `normalized()` strips trailing zeros to
-                // a canonical form, so equal values hash the same — matching the
-                // normalized-equality used in `equal` below.
+                // (and hash) differs by scale. The canonical form has no trailing zeros; a
+                // decimal of many digits may have a short one (`1.000…0M`), so it is asked
+                // again once written out, and the digits are hashed one way for each length.
                 22u8.hash(h);
-                self.decimal(id).normalized().to_string().hash(h);
+                let decimal = self.decimal(id);
+                if let Some(canonical) = small_decimal(decimal) {
+                    canonical.hash(h);
+                } else {
+                    let normalized = decimal.normalized();
+                    match small_decimal(&normalized) {
+                        Some(canonical) => canonical.hash(h),
+                        None => normalized.to_string().hash(h),
+                    }
+                }
             }
             ValueRef::Ratio(id) => {
                 // Distinct fresh tag byte (23). A `BigRational` is always reduced with
@@ -794,12 +864,10 @@ impl Heap {
             // mixed pairs fall through to `_ => false`.
             (BigInt(x), BigInt(y)) => self.bigint(x) == self.bigint(y),
             // Two decimals are equal iff their values are numerically equal —
-            // `1.5M` == `1.50M`. Compare via `normalized()` (the same canonical form
-            // hashed above) so equality and hashing agree. A decimal is its own type,
-            // so a Decimal vs an Int/Float falls through to `_ => false`.
-            (Decimal(x), Decimal(y)) => {
-                self.decimal(x).normalized() == self.decimal(y).normalized()
-            }
+            // `1.5M` == `1.50M` (the canonical form hashed above, so equality and hashing
+            // agree). A decimal is its own type, so a Decimal vs an Int/Float falls
+            // through to `_ => false`.
+            (Decimal(x), Decimal(y)) => decimal_equal(self.decimal(x), self.decimal(y)),
             // Two ratios are equal iff numerically equal — both are reduced with a
             // positive denominator, so `==` is exact. A ratio is its own type (and is
             // never integer-valued), so a Ratio vs anything else is `_ => false`.
@@ -1020,6 +1088,7 @@ impl Heap {
             // ordered by the bignum's sign (it's strictly larger/smaller in
             // magnitude than any i64) — `BigInt::cmp` after promotion gives that
             // for free.
+            (BigInt(x), BigInt(y)) => self.bigint(x).cmp(self.bigint(y)),
             (BigInt(_) | Int(_), BigInt(_) | Int(_)) => self.bigint_of(a).cmp(&self.bigint_of(b)),
             (BigInt(x), Float(y)) => bigint_cmp_float(self.bigint(x), y),
             (Float(x), BigInt(y)) => bigint_cmp_float(self.bigint(y), x).reverse(),
@@ -1027,9 +1096,9 @@ impl Heap {
             // BigDecimal; against a Float compare exactly in base 10 (the f64 is
             // an exact decimal — so ordering is precise, unlike the arithmetic
             // tower's deliberate float contagion).
-            (Decimal(x), Decimal(y)) => self.decimal(x).cmp(self.decimal(y)),
-            (Decimal(x), Int(y)) => self.decimal(x).cmp(&bigdecimal::BigDecimal::from(y)),
-            (Int(x), Decimal(y)) => bigdecimal::BigDecimal::from(x).cmp(self.decimal(y)),
+            (Decimal(x), Decimal(y)) => decimal_cmp(self.decimal(x), self.decimal(y)),
+            (Decimal(x), Int(y)) => decimal_cmp(self.decimal(x), &bigdecimal::BigDecimal::from(y)),
+            (Int(x), Decimal(y)) => decimal_cmp(&bigdecimal::BigDecimal::from(x), self.decimal(y)),
             (Decimal(x), BigInt(y)) => self
                 .decimal(x)
                 .cmp(&bigdecimal::BigDecimal::from(self.bigint(y).clone())),
@@ -1279,6 +1348,74 @@ mod bigint_cmp_float_tests {
         let huge = BigInt::from(2u8).pow(2000); // > f64::MAX
         assert_eq!(bigint_cmp_float(&huge, 1.0), Ordering::Greater);
         assert_eq!(bigint_cmp_float(&(-huge), 1.0), Ordering::Less);
+    }
+
+    /// The short ways to compare two decimals answer as the library's long ones, and equal
+    /// decimals hash alike however many zeros each is written with.
+    #[test]
+    fn small_decimals_answer_as_the_library_does() {
+        use super::{decimal_cmp, decimal_equal};
+        use bigdecimal::BigDecimal;
+        use std::str::FromStr;
+        let mut decimals = Vec::new();
+        for text in [
+            "0",
+            "0.00",
+            "0e40",
+            "1",
+            "1.0",
+            "1.000000000000000000000000000000",
+            "10",
+            "1e1",
+            "1e18",
+            "1e19",
+            "1e40",
+            "1e-18",
+            "1e-19",
+            "1e-40",
+            "1.5",
+            "1.50",
+            "1.49",
+            "9223372036854775807",
+            "9223372036854775808",
+            "9.223372036854775807",
+            "9.2233720368547758070",
+            "9223372036854775807e18",
+            "9223372036854775807e19",
+            "0.9223372036854775807",
+            "123456789012345678901234567890.5",
+            "123456789012345678901234567890.50",
+            "123456789012345678901234567891.5",
+            "1e-9223372036854775807",
+        ] {
+            decimals.push(BigDecimal::from_str(text).unwrap());
+            decimals.push(-BigDecimal::from_str(text).unwrap());
+        }
+        let far = |decimal: &BigDecimal| decimal.fractional_digit_count().unsigned_abs() > 1000;
+        let mut interp = crate::Interp::new();
+        for left in &decimals {
+            for right in &decimals {
+                let equal = left.normalized() == right.normalized();
+                assert_eq!(decimal_equal(left, right), equal, "{left:e} = {right:e}");
+                // The library writes out every digit of the gap between the scales.
+                if !far(left) && !far(right) {
+                    assert_eq!(
+                        decimal_cmp(left, right),
+                        left.cmp(right),
+                        "{left:e} {right:e}"
+                    );
+                }
+                if equal {
+                    let left_value = interp.heap.alloc_decimal(left.clone());
+                    let right_value = interp.heap.alloc_decimal(right.clone());
+                    assert_eq!(
+                        interp.heap.hash_value(left_value),
+                        interp.heap.hash_value(right_value),
+                        "{left:e} and {right:e} are equal and hash apart"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

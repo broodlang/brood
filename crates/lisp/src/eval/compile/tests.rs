@@ -62,6 +62,76 @@ fn swapped_prim2slotint_reinlines_after_epoch_bump() {
     assert_eq!(guard.load(Ordering::Relaxed), heap.global_epoch());
 }
 
+/// The VM answers an operator on two exact numbers itself, as the kernel function would,
+/// instead of calling the operator: a bignum, a ratio, a decimal, and two ints whose result is
+/// no int. What raises is left to the call, and so is a name that is not the operator.
+#[test]
+fn exact_numbers_are_answered_without_a_call() {
+    let mut interp = crate::Interp::new();
+    let operators = [
+        ("+", "%add", PrimOp::Add),
+        ("-", "%sub", PrimOp::Sub),
+        ("*", "%mul", PrimOp::Mul),
+        ("/", "%div", PrimOp::Div),
+        ("<", "%lt", PrimOp::Lt),
+        ("<=", "%le", PrimOp::Le),
+    ];
+    let numbers = [
+        "9223372036854775807",
+        "2",
+        "123456789012345678901234567890",
+        "22/7",
+        "-1/3",
+        "1234.56M",
+        "0.10M",
+    ];
+    let inline = |interp: &mut crate::Interp, operator: &str, op, left, right| {
+        let guard = AtomicU64::new(interp.heap.global_epoch().wrapping_add(1));
+        let head = value::intern(operator);
+        prim2_inline_exec(
+            &mut interp.heap,
+            op,
+            [0, 1],
+            false,
+            head,
+            &guard,
+            left,
+            right,
+        )
+        .expect("an error is left to the call")
+    };
+    for (operator, kernel, op) in operators {
+        for left_text in numbers {
+            for right_text in numbers {
+                let case = format!("({operator} {left_text} {right_text})");
+                // Through `apply`: a direct call would be answered by the path under test.
+                let expected = interp
+                    .eval_str(&format!("(apply {kernel} [{left_text} {right_text}])"))
+                    .expect("the kernel answers");
+                let expected = interp.print(expected);
+                let left = interp.eval_str(left_text).expect("a number");
+                let right = interp.eval_str(right_text).expect("a number");
+                let answer = inline(&mut interp, operator, op, left, right)
+                    .unwrap_or_else(|| panic!("{case} was left to a call"));
+                assert_eq!(interp.print(answer), expected, "{case}");
+            }
+        }
+    }
+    let ratio = interp.eval_str("22/7").expect("a number");
+    assert!(
+        inline(&mut interp, "/", PrimOp::Div, ratio, Value::int(0)).is_none(),
+        "a division by zero must be left to the call, which raises it with its frames"
+    );
+    interp
+        .eval_str("(defn mine (left right) :mine)")
+        .expect("defined");
+    let ratio = interp.eval_str("22/7").expect("a number");
+    assert!(
+        inline(&mut interp, "mine", PrimOp::Add, ratio, Value::int(1)).is_none(),
+        "a name that is no builtin operator must be called"
+    );
+}
+
 #[test]
 fn const_handle_round_trips() {
     // A heap-handle const decodes back to the same handle, and `rewrite` moves it.
