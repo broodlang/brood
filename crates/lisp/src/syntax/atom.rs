@@ -169,7 +169,7 @@ pub fn classify(token: &str) -> AtomKind {
         // The prefix must be a *complete* number (int- or float-shaped); a `+`/`-`
         // alone, or a trailing sign, isn't. `BigDecimal::parse` is the final say.
         if shape.numeric {
-            if prefix.parse::<bigdecimal::BigDecimal>().is_ok() {
+            if super::digits::decimal(prefix).is_some() {
                 return AtomKind::Decimal;
             }
             return AtomKind::DecimalInvalid;
@@ -225,13 +225,8 @@ fn classify_ratio(token: &str) -> AtomKind {
     let Some((num, den)) = token.split_once('/') else {
         return AtomKind::RatioInvalid;
     };
-    let num_ok = num.parse::<num_bigint::BigInt>().is_ok();
-    let den_ok = !den.is_empty()
-        && den.bytes().all(|b| b.is_ascii_digit())
-        && den
-            .parse::<num_bigint::BigInt>()
-            .map(|d| d != num_bigint::BigInt::from(0))
-            .unwrap_or(false);
+    let num_ok = super::digits::is_integer(num, 10);
+    let den_ok = den.bytes().all(|b| b.is_ascii_digit()) && den.bytes().any(|digit| digit != b'0');
     if num_ok && den_ok {
         AtomKind::Ratio
     } else {

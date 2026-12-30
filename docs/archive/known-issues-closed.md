@@ -5,6 +5,24 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-483 — Reading a long number took the square of its length ✅ fixed 2026-12-30
+
+**Symptom.** `(string/->number (string/repeat "7" 2000000))` took 7.6 s and `json/decode` of the same text as long. It is one native call, so
+nothing preempts it: a JSON body of 8 MB, the server's default limit, would have held a worker for about two minutes, and one for each
+worker stops the runtime. Not reported from a program.
+
+**Cause.** `num_bigint` reads digits a word at a time and multiplies the whole number so far at each step. `string/->number` also read the
+number once to learn that it was one, and again for its value.
+
+**Fix.** `syntax/digits.rs`: more than 2048 digits are cut in two at a power of the base, each part read, and the two put together with one
+multiplication. Whether a text is an integer is asked of its characters. Used by `string/->number`, the reader's integers and decimals,
+`decimal/of` and numbers from another node. 2 million digits: 0.3 s. `decimal/of` no longer takes `1_000`, which no other number did.
+
+**Why it survived.** The bignum fuzzers and tests check values, and their numbers have tens of digits. A probe that times each reader of outside
+text at n, 2n and 4n characters found it; JSON, CSV, URLs, Markdown and HTTP heads all grow in step with their input.
+
+**Guard.** `the_time_does_not_grow_with_the_square`, and `a_long_number_reads_as_the_library_reads_it` for the values (`syntax/digits.rs`).
+
 ## KI-482 — A node paused with its peer declared the peer dead on waking ✅ fixed 2026-12-30
 
 **Symptom.** Two linked nodes stopped for 8 s and started again: `[:nodedown …]` on a healthy link, and calls over it timed out. Not

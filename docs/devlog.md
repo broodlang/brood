@@ -5777,3 +5777,6 @@ time as its peer's silence.
 **2026-12-30 — The HTTP server refuses a request with no request line.** `GET` with no target, a missing version or an empty line was answered as
 `GET /`, since `parse-request` fills in what a program's own text leaves out. From the network it is a 400 now. Found by a probe of bad clients:
 400 silent connections, 200 half requests, 20 that never read 20 MB and 300 that hang up midway left ordinary requests at 3 to 6 ms.
+
+**2026-12-30 — Long numbers read in less than the square of their length (KI-483).** 2 million digits: 7.6 s before, 0.3 s now. One such number in a request held
+a worker all that time. `decimal/of` refuses `1_000`, as every other reader of numbers does.

@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-483 | **A long number in a request could hold a worker for minutes**: reading digits took the square of their number, in one native call (2 million: 7.6 s) | ✅ **fixed** 2026-12-30, found by a probe. Guard: `the_time_does_not_grow_with_the_square` |
 | KI-482 | **Two connected nodes paused together dropped their link when they went on** (a paused container or virtual machine, longer than about 6 s) | ✅ **fixed** 2026-12-30, found by a probe. Guard: `a_link_outlives_a_pause_of_both_its_nodes` |
 | KI-481 | **A function could read another's text as its own constant**, or the program abort, after a cycle of the shared region, when two processes had called it for the first time at once | ✅ **fixed** 2026-12-30, on `main` for three hours. Guard: `a_function_raced_by_many_processes_keeps_its_literals` |
 | KI-480 | **A decimal, ratio or bytes literal could read freed memory** when a cycle of the shared region completed while the function holding it ran | ✅ **fixed** 2026-12-29, found by reading, not met in a program. Guard: `a_literal_of_any_kind_read_after_a_cycle_is_itself` |

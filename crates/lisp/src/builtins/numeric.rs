@@ -6,6 +6,7 @@ use crate::core::heap::Heap;
 use crate::core::keywords as kw;
 use crate::core::value::{EnvId, Value};
 use crate::error::{LispError, LispResult};
+use crate::syntax::digits;
 use std::cmp::Ordering;
 
 /// Every primitive this file contributes: name, arity, signature, arglist, docstring.
@@ -1209,7 +1210,7 @@ pub(super) fn prim_decimal(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRes
         }
         Value::Str(id) => {
             let s = heap.string(id).trim().to_string();
-            bigdecimal::BigDecimal::from_str(&s).map_err(|_| {
+            digits::decimal(&s).ok_or_else(|| {
                 LispError::runtime(format!("decimal/of: malformed decimal string {s:?}"))
             })?
         }
@@ -1417,15 +1418,13 @@ pub(crate) fn classify_numeric_text(s: &str, radix: Option<u32>) -> NumericText 
         }
         return match i64::from_str_radix(s, radix) {
             Ok(i) => NumericText::Int(i),
-            Err(_) => match num_bigint::BigInt::parse_bytes(s.as_bytes(), radix) {
-                Some(_) => NumericText::Big,
-                None => NumericText::NotANumber,
-            },
+            Err(_) if digits::is_integer(s, radix) => NumericText::Big,
+            Err(_) => NumericText::NotANumber,
         };
     }
     if let Ok(i) = s.parse::<i64>() {
         NumericText::Int(i)
-    } else if s.parse::<num_bigint::BigInt>().is_ok() {
+    } else if digits::is_integer(s, 10) {
         NumericText::Big
     } else if s.parse::<f64>().is_ok() {
         NumericText::Float
@@ -1440,14 +1439,14 @@ pub(crate) fn classify_numeric_text(s: &str, radix: Option<u32>) -> NumericText 
 /// `/`, and a nonzero unsigned denominator. Anything else is not a ratio here.
 fn parse_ratio_text(text: &str) -> Option<num_rational::BigRational> {
     let (numerator, denominator) = text.split_once('/')?;
-    let digits = numerator.strip_prefix('-').unwrap_or(numerator);
+    let magnitude = numerator.strip_prefix('-').unwrap_or(numerator);
     let all_digits =
         |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if !all_digits(digits) || !all_digits(denominator) {
+    if !all_digits(magnitude) || !all_digits(denominator) {
         return None;
     }
-    let numerator: num_bigint::BigInt = numerator.parse().ok()?;
-    let denominator: num_bigint::BigInt = denominator.parse().ok()?;
+    let numerator = digits::integer(numerator, 10)?;
+    let denominator = digits::integer(denominator, 10)?;
     if denominator == num_bigint::BigInt::from(0) {
         return None;
     }
@@ -1468,14 +1467,12 @@ pub(super) fn string_to_number(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
         // bignum, never a lossy f64. Classification is shared with the checker.
         return Ok(match classify_numeric_text(&s, Some(radix)) {
             NumericText::Int(i) => Value::int(i),
-            NumericText::Big | NumericText::Float => {
-                match num_bigint::BigInt::parse_bytes(s.as_bytes(), radix) {
-                    Some(n) => heap.int_from_bigint(n),
-                    None => heap.alloc_failure(&format!(
-                        "string/->number: not a base-{radix} integer: {s:?}"
-                    )),
-                }
-            }
+            NumericText::Big | NumericText::Float => match digits::integer(&s, radix) {
+                Some(n) => heap.int_from_bigint(n),
+                None => heap.alloc_failure(&format!(
+                    "string/->number: not a base-{radix} integer: {s:?}"
+                )),
+            },
             // A radix describes an integer notation, so the radix path never classifies a
             // ratio; it reads as what it is in that base, not a number.
             NumericText::NotANumber | NumericText::Ratio => heap.alloc_failure(&format!(
@@ -1501,7 +1498,7 @@ pub(super) fn string_to_number(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
         }
         NumericText::Big | NumericText::Float => {}
     }
-    if let Ok(n) = s.parse::<num_bigint::BigInt>() {
+    if let Some(n) = digits::integer(&s, 10) {
         // An integer too big for i64 is a bignum — mirroring the reader's
         // over-range literal path — NOT a lossy f64 (which silently rounded
         // `(str big)` away from round-tripping, kernel audit).

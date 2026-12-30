@@ -1695,19 +1695,19 @@ fn from_message_inner(heap: &mut Heap, m: &Message, depth: u32) -> Value {
         Message::Nil => Value::nil(),
         Message::Bool(b) => Value::boolean(*b),
         Message::Int(n) => Value::int(*n),
-        Message::BigInt(s) => match s.parse::<num_bigint::BigInt>() {
+        Message::BigInt(s) => match crate::syntax::digits::integer(s, 10) {
             // Normalize through `int_from_bigint` so a value that (against the
             // sender's invariant) fits i64 still demotes to `Int`.
-            Ok(n) => heap.int_from_bigint(n),
+            Some(n) => heap.int_from_bigint(n),
             // A malformed decimal string can only come from a corrupt/forged
             // wire frame; fall back to 0 rather than panic the receiver.
-            Err(_) => Value::int(0),
+            None => Value::int(0),
         },
-        Message::Decimal(s) => match s.parse::<bigdecimal::BigDecimal>() {
-            Ok(n) => heap.alloc_decimal(n),
+        Message::Decimal(s) => match crate::syntax::digits::decimal(s) {
+            Some(n) => heap.alloc_decimal(n),
             // A malformed decimal string can only come from a corrupt/forged
             // wire frame; fall back to 0 rather than panic the receiver.
-            Err(_) => Value::int(0),
+            None => Value::int(0),
         },
         Message::Ratio(s) => match s.parse::<num_rational::BigRational>() {
             Ok(n) => heap.alloc_ratio(n),
