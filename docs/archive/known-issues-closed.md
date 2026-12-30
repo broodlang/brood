@@ -16,6 +16,13 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-493 — A type was written in a form no `sig` can read ✅ fixed 2026-12-30
+
+`reflect/expr-type`, hover and a suggested declaration write a type so that it can be pasted into a `sig`. A term of several members of which
+one leaves a value out (`nil`, or a string that is not `""`) was declined as having no spelling, and the display form was shown instead. The
+type was right, and no check changed. Each such member is now written apart from the rest. Found by the `expression_types` fuzzer on new seeds.
+Guard: `types::tests::a_member_that_leaves_a_value_out_is_written_beside_others`, red without it, which also reads each one back.
+
 ## KI-492 — A request that could not be written ended its HTTP connection ✅ fixed 2026-12-30
 
 `http/request-on` hands the request to the connection's process, which wrote it out there. A CR or LF in the method, the target or a header,

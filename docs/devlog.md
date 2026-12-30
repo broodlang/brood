@@ -5833,3 +5833,6 @@ left the caller waiting 90 s. `http/request-on` on a closed connection is now a 
 
 **2026-12-30 — the fuzz generators share one module.** `scripts/fuzz/draws.blsp` holds the seeded draws and the driver all fifteen carried a copy
 of; a generator runs from `scripts/fuzz`. 2,520 programs over three seeds are byte for byte what they were.
+
+**2026-12-30 — KI-493: a type with an exception in one of its members can be written.** `reflect/expr-type` shows `(or nil (and string (not "")))`
+where it showed the display form.

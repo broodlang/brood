@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-493 | **`reflect/expr-type` wrote some types in a form no `sig` can read**: `nil`, or any string but `""`, came out as a list of every kind joined by a bar | ✅ **fixed** 2026-12-30: a member that leaves a value out is written apart, `(or nil (and string (not "")))` |
 | KI-492 | **A request that could not be written ended a kept HTTP connection, and its caller waited 90 s**: a line break in a header or the target, or a body of the wrong type, to `http/request-on` | ✅ **fixed** 2026-12-30: it raises in the caller, and a connection that is gone is a failure at once |
 | KI-491 | **`brood file` warned "unbound symbol" about a script that ran**: a script run once where its module was not found was warned about on every later run, from the directory that has the module too | ✅ **fixed** 2026-12-30: a verdict about a module outside the binary is not kept |
 | KI-490 | **A socket the system refused still held its port when its error arrived**: `udp/open` or `tcp/listen` tried again at once could answer "address already in use" | ✅ **fixed** 2026-12-30: the socket is closed before the answer goes out |

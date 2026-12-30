@@ -884,32 +884,41 @@ impl Ty {
         // A negatively stated literal set — `¬:ok`, what an equality guard's else
         // branch produces. `to_source` must render it or decline; falling through would
         // emit the bare tag name and silently widen the type it claims to write.
-        let excluded: Vec<String> = [
-            excluded_of(&self.lit, |s| format!(":{}", value::symbol_name_ref(*s))),
-            excluded_of(&self.lit_int, |n| n.to_string()),
-            excluded_of(&self.lit_bool, |b| b.to_string()),
-            excluded_of(&self.lit_str, |s| format!("{s:?}")),
-        ]
-        .concat();
+        let mut excluded = vec![
+            (
+                Tag::Keyword,
+                excluded_of(&self.lit, |s| format!(":{}", value::symbol_name_ref(*s))),
+            ),
+            (Tag::Int, excluded_of(&self.lit_int, |n| n.to_string())),
+            (Tag::Bool, excluded_of(&self.lit_bool, |b| b.to_string())),
+            (Tag::Str, excluded_of(&self.lit_str, |s| format!("{s:?}"))),
+        ];
+        excluded.retain(|(_, values)| !values.is_empty());
         if !excluded.is_empty() {
-            let inner = if excluded.len() == 1 {
-                excluded[0].clone()
-            } else {
-                format!("(or {})", excluded.join(" "))
+            let one_of = |values: &[String]| match values {
+                [only] => only.clone(),
+                many => format!("(or {})", many.join(" ")),
             };
-            // The whole universe minus those values is exactly `(not …)`. A narrowed
-            // one — a single tag, minus values — is that intersected with the tag.
+            // The whole universe minus those values is exactly `(not …)`.
             if self.tags == UNIVERSE {
-                return Some(format!("(not {inner})"));
+                let all: Vec<String> = excluded.into_iter().flat_map(|(_, all)| all).collect();
+                return Some(format!("(not {})", one_of(&all)));
             }
-            let mut tags = ALL_TAGS
-                .iter()
-                .filter(|&&tag| self.contains_tag(tag))
-                .map(|tag| tag.name());
-            let (Some(only), None) = (tags.next(), tags.next()) else {
-                return None; // a partial universe minus literals: no faithful spelling
-            };
-            return Some(format!("(and {only} (not {inner}))"));
+            // A narrower one writes each member that leaves a value out apart from the rest:
+            // `(or nil (and string (not "")))`.
+            let mut parts: Vec<String> = Vec::new();
+            let mut rest = self.tags;
+            for (tag, values) in &excluded {
+                rest &= !(1u32 << bit(*tag));
+                parts.push(format!("(and {} (not {}))", tag.name(), one_of(values)));
+            }
+            if rest != 0 {
+                parts.insert(0, flat_alternatives(self.project_tag(rest).to_source()?));
+            }
+            return Some(match parts.as_slice() {
+                [only] => only.clone(),
+                many => format!("(or {})", many.join(" ")),
+            });
         }
 
         let mut parts: Vec<String> = Vec::new();

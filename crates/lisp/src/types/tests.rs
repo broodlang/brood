@@ -1787,6 +1787,52 @@ fn a_range_inside_a_wider_term_is_written() {
     }
 }
 
+/// A member that leaves a value out is written apart from the rest too. This declined, and what
+/// was shown instead was the display form, which no `sig` can read.
+#[test]
+fn a_member_that_leaves_a_value_out_is_written_beside_others() {
+    let mut interp = crate::Interp::new();
+    let nil = Ty::of(Tag::Nil);
+    let but = |tag: Tag, value: Ty| Ty::of(tag).intersect(value.negate());
+    let keyword = |name: &str| Ty::keyword_lit(value::intern(name));
+    let no_empty = but(Tag::Str, Ty::str_lit(""));
+    for (ty, expected) in [
+        (
+            nil.clone().union(no_empty.clone()),
+            r#"(or nil (and string (not "")))"#,
+        ),
+        (
+            no_empty.clone().union(but(Tag::Int, Ty::int_lit(3))),
+            r#"(or (and int (not 3)) (and string (not "")))"#,
+        ),
+        (
+            nil.clone()
+                .union(Ty::of(Tag::Sym))
+                .union(but(Tag::Keyword, keyword("a").union(keyword("b")))),
+            "(or nil symbol (and keyword (not (or :a :b))))",
+        ),
+        // a value named, beside one left out
+        (
+            Ty::int_lit(7).union(no_empty.clone()),
+            r#"(or 7 (and string (not "")))"#,
+        ),
+        // nearly everything, which is written by what it leaves out: what the fuzzer found
+        (
+            nil.clone().union(no_empty.clone()).negate(),
+            r#"(not (or nil (and string (not ""))))"#,
+        ),
+    ] {
+        let source = ty.to_source();
+        assert_eq!(source.as_deref(), Some(expected), "{ty}");
+        let form = crate::syntax::reader::read_one(&mut interp.heap, expected).expect("reads");
+        let back = super::check::annot::parse_type(&interp.heap, form).expect("a type");
+        assert!(
+            back.is_subtype(&ty) && ty.is_subtype(&back),
+            "`{ty}` is written `{expected}`, which reads back as `{back}`"
+        );
+    }
+}
+
 #[test]
 fn to_source_declines_what_it_cannot_write() {
     // `macro` has no spelling in the grammar, and neither does a LONE `native` — the
