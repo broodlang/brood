@@ -459,6 +459,16 @@ when the caller needs indexed access. The complement of [[filterv]].
 ;; would false-positive on a find over a map. The element-precise result comes from the checker's by-name rule; the
 ;; bare `seqable` domain admits every collection the combinators walk.
 
+;; The prelude's `any?` by the name one looks for beside `seq/find`: an alias, for convenience, and no second walk.
+(defn some? (coll:seqable pred: (any -> any) -> bool)
+  "True if `(pred x)` holds for at least one item of `coll`: the bare [[any?]], under the name to look for here. The
+item itself comes from [[find]].
+
+    (seq/some? [1 3 4] math/even?)   ;=> true
+    (seq/some? [1 3] math/even?)     ;=> false
+    (seq/some? [] math/even?)        ;=> false"
+  (any? coll pred))
+
 ;; distinct: `distinct-by`'s seen-map walk keyed on the item itself — its own step rather
 ;; than `(distinct-by coll identity)`, so the checker can verify the `(list any)` result
 ;; that `distinct-by`'s `any` cannot vouch for. Here, not in the prelude: a

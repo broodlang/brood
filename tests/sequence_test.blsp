@@ -87,6 +87,13 @@
     (is (any? (list 1 3 4 5) even?))
     (refute (any? (list 1 3 5) even?))
     (refute (any? nil even?)))
+  (test "seq/some? is any? by another name"
+    (doseq (coll [(list 1 3 4 5) [1 3 5] [] nil {:a 1} (range 4)])
+      (assert= (any? coll (fn (item) (= item 4))) (seq/some? coll (fn (item) (= item 4)))))
+    (assert (seq/some? [1 3 4] even?))
+    (refute (seq/some? [1 3] even?))
+    ;; (a predicate's truthy answer is true, not that answer)
+    (assert= true (seq/some? [nil :found] (fn (item) item))))
   ; vacuously false on empty
   (test "every? is true iff all elements satisfy pred"
     (is (every? (list 2 4 6) even?))

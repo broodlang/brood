@@ -1174,7 +1174,7 @@ in the REPL. (`nest doc <module>` does the same for an opt-in module like
   lists *and* vectors, returning a list) `mapcat` `sort` `take`
   `drop` `range`. Everything else sequence-shaped lives in the
   **`seq` module** (`(:use seq)` for bare access, or a qualified `seq/frequencies`
-  loads it on first use): `seq/filter` `seq/reject` `seq/keep` `seq/find`
+  loads it on first use): `seq/filter` `seq/reject` `seq/keep` `seq/find` `seq/some?` (the bare `any?`)
   `seq/distinct` `seq/zip` `seq/zip-with` `seq/subvec` `seq/remove-nth`
   `seq/repeatedly` `seq/frequencies` `seq/enumerate` `seq/group-by` `seq/chunk-by`
   `seq/chunk-every` `seq/interpose` `seq/interleave` `seq/scan` `seq/min-by`

@@ -5797,3 +5797,5 @@ for a texture too wide for any card, which takes the same path; a card really ou
 
 **2026-12-30 — macOS and Windows are checked when someone asks, and released again.** Their CI jobs are in `platforms.yml`, which only starts by hand. A release builds macOS once
 more, in a job nothing waits for, so a missing runner holds up no other platform.
+
+**2026-12-30 — `seq/some?`.** The bare `any?` by the name one looks for beside `seq/find`: an alias asked for, for convenience, which calls `any?` and walks nothing itself.
