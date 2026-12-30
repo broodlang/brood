@@ -98,6 +98,49 @@
       (is (failure? resp))
       (is (string? (error-message resp))))))
 
+;; A server that writes `head`, then `piece` over and over (`times` of them, or until the
+;; client hangs up when `times` is nil), then closes.
+(defn- respond-with (head piece times)
+  (let (me (self)
+        _ (spawn (fn ()
+                   (let (listener (tcp/listen "127.0.0.1" 0))
+                     (send me [:port (tcp/local-port listener)])
+                     (receive
+                       ([:tcp-accept ^listener sock] (tcp/send sock head)
+                         (write-pieces sock piece times)))))))
+    (receive
+      ([:port port] (let (sock (tcp/connect "127.0.0.1" port)) (tcp/set-binary sock true) sock))
+      (after 5000 (error "http-keepalive-test: no server")))))
+
+(defn- write-pieces (sock piece times)
+  (if (= times 0)
+    (tcp/close sock)
+    (receive
+      ([:tcp-closed ^sock] nil)
+      (after (if times 0 1)
+        (tcp/send sock piece)
+        (write-pieces sock piece (if times (dec times) nil))))))
+
+(describe "a response that says no length, or never ends"
+  (test "a body framed by the close arrives whole and in order"
+    (let (sock (respond-with "HTTP/1.1 200 OK\r\n\r\nfirst " "0123456789" 5000)
+          result (http/read-response sock))
+      (assert= (str "first " (string/repeat "0123456789" 5000)) (body (:response result)))
+      (is (:close? result))))
+  (test "one that never closes stops at the size limit"
+    (let (sock (respond-with "HTTP/1.1 200 OK\r\n\r\n" (string/repeat "x" 10000) nil)
+          result (binding (http/*max-response-bytes* 100000) (http/read-response sock)))
+      (tcp/close sock)
+      (is (failure? result))
+      (is (includes? (error-message result) "exceeded"))))
+  (test "trailers that never end stop at a head's size"
+    (let (sock (respond-with "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n"
+                 "Trailer: x\r\n" nil)
+          result (binding (http/*max-head-bytes* 2000) (http/read-response sock)))
+      (tcp/close sock)
+      (is (failure? result))
+      (is (includes? (error-message result) "trailers")))))
+
 (describe "tls/connect and ALPN"
   (let ([cert key] (tls/self-signed "localhost"))
     (test "a TLS stream stays open and reports the protocol the server chose"

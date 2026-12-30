@@ -5,6 +5,21 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-484 — A connection read an endless response into memory ✅ fixed 2026-12-30
+
+**Symptom.** `http/request-on` against a server that names no length and does not close: the caller gave up after 90 s, the connection's process read
+on, at 1.4 GB. A body of 60 MB sent that way and closed took 13.4 s; with a `Content-Length` 0.1 s. Not reported from a program.
+
+**Cause.** `http-read-to-close` appended each piece to everything read so far, and never looked at `http/*max-response-bytes*`, which every other
+reader of a response holds to. Trailers after a chunked body had a limit for one line and none for all.
+
+**Fix.** The pieces are kept in a list and joined once, as `http-collect` does, and held to the same limit; trailers are held to
+`http/*max-head-bytes*`. The 60 MB body: 65 ms.
+
+**Why it survived.** `http/request` and the server had both been gone over for this (ADR-142); the kept-alive reader came later (ADR-451), and its tests name a length.
+
+**Guard.** "a response that says no length, or never ends" in `tests/http_keepalive_test.blsp`.
+
 ## KI-483 — Reading a long number took the square of its length ✅ fixed 2026-12-30
 
 **Symptom.** `(string/->number (string/repeat "7" 2000000))` took 7.6 s and `json/decode` of the same text as long. It is one native call, so

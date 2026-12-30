@@ -948,7 +948,7 @@ response map (`:body` is `bytes`; see `body-text`).
           (or (not (int? size)) (< size 0)) (failure (str "http: a bad chunk size: " text))
           (> (+ have size) http/*max-response-bytes*)
             (failure "http: response exceeded http/*max-response-bytes*")
-          (= size 0) (http-read-trailers sock rest (bytes/append (reverse acc)))
+          (= size 0) (http-read-trailers sock rest (bytes/append (reverse acc)) 0)
           else
             (let (chunk (http-read-exactly sock (+ size 2) rest))
               (if (failure? chunk)
@@ -958,19 +958,24 @@ response map (`:body` is `bytes`; see `body-text`).
                   (cons (bytes/slice (first chunk) 0 size) acc)
                   (+ have size)))))))))
 
-(defn- http-read-trailers (sock seed body)
+(defn- http-read-trailers (sock seed body have)
+  ;; `have` the bytes of trailer read so far: they are headers, and held to a head's size
   (let (line (http-read-line sock seed))
     (cond
       (failure? line) line
       (= (count (first line)) 2) [body (second line)]
-      else (http-read-trailers sock (second line) body))))
+      (> have http/*max-head-bytes*) (failure "http: the response's trailers are too large")
+      else (http-read-trailers sock (second line) body (+ have (count (first line)))))))
 
-(defn- http-read-to-close (sock seed)
-  ;; a body with no framing: everything until the server closes
-  (receive
-    ([:tcp ^sock d] (http-read-to-close sock (bytes/append seed d)))
-    ([:tcp-closed ^sock] [seed #b""])
-    (after *connection-timeout-ms* (failure "http: timed out reading the body"))))
+(defn- http-read-to-close (sock chunks have)
+  ;; a body with no framing: everything until the server closes. `chunks` in reverse and
+  ;; `have` their bytes, as in `http-collect`: joined once, and held to the same limit.
+  (if (> have http/*max-response-bytes*)
+    (failure "http: response exceeded http/*max-response-bytes*")
+    (receive
+      ([:tcp ^sock d] (http-read-to-close sock (cons d chunks) (+ have (count d))))
+      ([:tcp-closed ^sock] [(bytes/append (reverse chunks)) #b""])
+      (after *connection-timeout-ms* (failure "http: timed out reading the body")))))
 
 (defn read-response (sock &optional (seed #b"") (method "GET"))
   "Read one HTTP/1.1 response off `sock` (which the caller owns, in binary mode), framed as
@@ -998,7 +1003,7 @@ nothing but its close.
                    no-body? [#b"" rest]
                    chunked? (http-read-chunks sock rest nil 0)
                    (int? length) (http-read-exactly sock length rest)
-                   else (http-read-to-close sock rest)))
+                   else (http-read-to-close sock (list rest) (count rest))))
         (if (failure? body)
           body
           {:response (assoc resp :body (first body))
