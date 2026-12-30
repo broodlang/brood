@@ -436,8 +436,30 @@ impl GpuWindow {
 
     /// An empty `w`×`h` RGBA8 texture on the device, with the bind
     /// group the textured pipeline samples it through — by the nearest sampler, or the linear
-    /// one for a smooth `filter`.
+    /// one for a smooth `filter`. Or why the card made none: it is out of memory, or refuses the
+    /// size. An error the device keeps for no one ends the window's thread, and every window
+    /// with it; the card being full is no reason for that.
     fn create_texture(
+        &self,
+        w: u32,
+        h: u32,
+        filter: TextureFilter,
+    ) -> Result<(wgpu::Texture, wgpu::BindGroup), String> {
+        let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let made = self.create_texture_unchecked(w, h, filter);
+        let refused = pollster::block_on(refused.pop());
+        let memory = pollster::block_on(memory.pop());
+        // (out of memory first: what the card refuses of a texture it never made follows from it)
+        match memory.or(refused) {
+            Some(error) => Err(format!(
+                "no texture of {w} × {h} on the graphics card: {error}"
+            )),
+            None => Ok(made),
+        }
+    }
+
+    fn create_texture_unchecked(
         &self,
         w: u32,
         h: u32,
@@ -511,7 +533,15 @@ impl GpuWindow {
         if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
             return;
         }
-        let (texture, bind_group) = self.create_texture(w, h, filter);
+        let (texture, bind_group) = match self.create_texture(w, h, filter) {
+            Ok(made) => made,
+            Err(why) => {
+                // (what was kept under the handle is not this picture: a sprite of it draws nothing)
+                self.textures.remove(&tex);
+                not_made(&format!("texture {tex}: {why}"));
+                return;
+            }
+        };
         match filter {
             TextureFilter::Nearest => self.write_rgba(&texture, 0, 0, rgba, w, h),
             TextureFilter::Smooth => {
@@ -576,7 +606,14 @@ impl GpuWindow {
             return Some(*id);
         }
         // resampled to exactly the drawn pixels already, so nearest maps texel to pixel
-        let (texture, bind_group) = self.create_texture(width, height, TextureFilter::Nearest);
+        let (texture, bind_group) = match self.create_texture(width, height, TextureFilter::Nearest)
+        {
+            Ok(made) => made,
+            Err(why) => {
+                not_made(&format!("a picture: {why}"));
+                return None;
+            }
+        };
         self.write_rgba(&texture, 0, 0, scaled.as_raw(), width, height);
         let pictures = &mut self.pictures;
         let id = pictures.next_id;
@@ -978,5 +1015,21 @@ fn contrast_exponent(gamma: f32) -> f32 {
         1.0 / gamma.clamp(0.5, 3.0)
     } else {
         1.0
+    }
+}
+
+/// Said once for each thing the card did not make, on standard error: the window goes on
+/// without it.
+fn not_made(what: &str) {
+    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
+        std::sync::Mutex::new(None);
+    let mut said = SAID
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if said
+        .get_or_insert_with(Default::default)
+        .insert(what.to_string())
+    {
+        eprintln!("brood: gui: not drawn, {what}");
     }
 }

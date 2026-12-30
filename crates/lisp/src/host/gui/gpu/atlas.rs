@@ -51,7 +51,13 @@ impl GpuWindow {
         loop {
             if page_index >= self.atlas.len() {
                 let (texture, bind_group) =
-                    self.create_texture(ATLAS_SIZE, ATLAS_SIZE, TextureFilter::Nearest);
+                    match self.create_texture(ATLAS_SIZE, ATLAS_SIZE, TextureFilter::Nearest) {
+                        Ok(made) => made,
+                        Err(why) => {
+                            super::not_made(&format!("text, its glyphs' page: {why}"));
+                            return None;
+                        }
+                    };
                 self.atlas.push(AtlasPage {
                     texture,
                     bind_group,

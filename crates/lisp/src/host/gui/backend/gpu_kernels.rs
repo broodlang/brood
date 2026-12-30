@@ -173,6 +173,26 @@ fn a_windows_texture_is_lent_to_a_kernel_on_the_gpu() {
     });
 }
 
+/// A texture the card refuses (here for its size; one it has no memory for is caught by the same
+/// scopes) ends no thread: it is not kept, a kernel that names it is told so, and the window
+/// draws on. Uncaught, wgpu panics on the window's thread, and every window goes with it.
+#[test]
+fn a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu() {
+    each(|gpu, painted| {
+        let green = [0u8, 255, 0, 255].repeat(4);
+        gpu.upload_texture(3, &green, 2, 2, TextureFilter::Smooth);
+        // (wider than any card takes)
+        let wide = vec![0u8; 4 * 100_000];
+        gpu.upload_texture(3, &wide, 100_000, 1, TextureFilter::Smooth);
+        let why = gpu.kernel(&run(&[], &[3])).expect_err("it was not kept");
+        assert!(why.contains("no texture 3"), "{why}");
+        assert_eq!(
+            painted(gpu, &frame(&[9, 8, 7], &[])),
+            [[9, 8, 7], [0, 0, 255]]
+        );
+    });
+}
+
 #[test]
 fn a_kernel_that_fails_draws_nothing_and_the_frame_goes_on_on_the_gpu() {
     each(|gpu, painted| {
