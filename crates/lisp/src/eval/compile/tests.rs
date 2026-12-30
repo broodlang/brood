@@ -2880,6 +2880,48 @@ fn an_unrelated_def_does_not_cost_a_leaf_derivation_its_inlined_body() {
     }
 }
 
+/// A param holding an integer past `i64` was sampled as an `Int` (the two share a type `Tag`)
+/// and carried in an `i64` register, whose entry check refuses it: the arm went native, left it
+/// sixteen times and was lowered again, and what it cost after that varied by the run.
+#[cfg(feature = "jit")]
+#[test]
+fn a_param_sampled_on_a_large_integer_is_not_carried_as_a_small_one() {
+    use std::sync::atomic::Ordering::Acquire;
+    if crate::eval::compile::tier_ceiling() != crate::eval::compile::Tier::Native {
+        return;
+    }
+    let mut interp = crate::Interp::new();
+    interp
+        .eval_str(
+            "(defn keep (value n) (if (= n 0) value (keep value (- n 1))))
+             (def large 123456789012345678901234567890)",
+        )
+        .expect("define");
+    let id = match interp.eval_str("keep").expect("read keep").unpack() {
+        ValueRef::Fn(id) => id,
+        _ => panic!("`keep` should be a closure"),
+    };
+    let arm = compiled_arm_for(&interp.heap, id, 2).expect("keep/2 compiles");
+    let arm = arm.arc().clone();
+    let native = |arm: &CompiledArm| {
+        let code = arm.jit_code.load(Acquire);
+        !code.is_null() && code != crate::jit::BAILED && code != crate::jit::QUEUED
+    };
+    wait_for_tier(
+        || native(&arm),
+        || arm.jit_code.load(Acquire) == crate::jit::QUEUED,
+        || {
+            interp.eval_str("(keep large 300)").expect("keep");
+        },
+        || "`keep` never went native".to_string(),
+    );
+    for _ in 0..40 {
+        interp.eval_str("(keep large 300)").expect("keep");
+    }
+    assert_eq!(arm.jit_entry_deopts.load(Acquire), 0, "entries refused");
+    assert!(native(&arm), "`keep` left native code");
+}
+
 /// A callee whose every call comes from native code still gets its inlined upgrade. Native
 /// callers link to it, and a link skips the entry that queues the upgrade and later swaps it
 /// in (`needs_tier_entry`). So after a reset, `sum-sq` above re-tiered onto its small native,

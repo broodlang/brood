@@ -621,17 +621,20 @@ pub(crate) fn reset_native_state(arm: &CompiledArm) {
 
 /// The tier-time param profile of the live frame at `base`: each slot's tag, with a slot
 /// `jit_any_deopt_feedback` found polymorphic reported as `Nil` — a tag the lowering never
-/// specialises on — so it stays boxed on the frame.
+/// specialises on — so it stays boxed on the frame. So is an integer past `i64`: its `Tag` is
+/// `Int`, as the type system sees it, and the register an `Int` param is carried in refuses it at
+/// every entry.
 pub(crate) fn profile_slot_tags(heap: &Heap, arm: &CompiledArm, base: usize) -> Vec<u8> {
     let poly = arm
         .jit_poly_slots
         .load(std::sync::atomic::Ordering::Relaxed);
     (0..arm.nslots)
         .map(|i| {
-            if i < 32 && poly & (1 << i) != 0 {
+            let value = heap.root_at(base + i);
+            if (i < 32 && poly & (1 << i) != 0) || matches!(value, Value::BigInt(_)) {
                 crate::core::value::Tag::Nil as u8
             } else {
-                crate::core::value::tag(heap.root_at(base + i)) as u8
+                crate::core::value::tag(value) as u8
             }
         })
         .collect()
