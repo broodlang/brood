@@ -1,7 +1,7 @@
 //! The runtime's shared code region — what a runtime's processes hold in common.
 //!
 //! [`RuntimeCode`] is the mutable half of a runtime: the code `def`'d at run time (in the
-//! append-only RUNTIME `CodeSlabs`, two generations of them per ADR-091) plus the global
+//! append-only RUNTIME `CodeSlabs`, two generations for code and two for data, ADR-1031) plus the global
 //! bindings table every process consults on every global reference. All of a runtime's
 //! inner processes share one behind an `Arc`, which is what makes a `def` visible to a
 //! *running* process on its next lookup — and what keeps separate runtimes (nodes)
@@ -306,14 +306,12 @@ pub struct NameMeta {
 /// (via `Arc::clone`), which is what makes a `def` propagate to them — and what
 /// keeps separate runtimes (nodes) independent (each has its own).
 pub struct RuntimeCode {
-    /// The **two** code generations (ADR-091 2-generation code collector).
-    /// New code (`def`/`promote`) lands in `gens[current_gen]`; the *other* slot
+    /// The generations (ADR-091): two of code, and two of data (ADR-1031).
+    /// New code (`def`/`promote`) lands in `gens[current_gen]`; its partner slot
     /// holds the previous generation's still-referenced code during a migration
     /// (freed once no live process references it). A RUNTIME handle self-describes
     /// its generation ([`code_gen`](crate::core::value::PairId::code_gen)), so a
     /// read resolves `gens[handle.code_gen()]` — no shared read on the hot path.
-    /// Until aging is wired, `current_gen` stays `0` and `gens[1]` is empty, so this
-    /// behaves exactly like the former single `code: CodeSlabs`.
     ///
     /// Each slot is an [`ArcSwap`] so a drained generation can be **freed while the
     /// runtime is shared** (ADR-091 Stage 4): [`Heap::free_runtime_gen`] stores a
@@ -546,9 +544,9 @@ pub struct RuntimeCode {
     /// resolves and a position survives a cross-node send (`Message::List`). Shared
     /// across the runtime's processes via `Arc`.
     ///
-    /// **The generation is part of the key** (ADR-091). The two generations share one
-    /// index space, so a bare slab index conflates gen-0 #5 with gen-1 #5: once aging is
-    /// active, a `def` into the fresh generation silently overwrote the recorded position
+    /// **The generation is part of the key** (ADR-091). Every generation counts its
+    /// cells from 0, so a bare slab index conflates gen-0 #5 with gen-1 #5: after an
+    /// aging, a `def` into the fresh generation silently overwrote the recorded position
     /// of a live form in the retained one, and `(form-pos …)` / an error message on gen-0
     /// code reported a stranger's line. The same conflation also made
     /// [`Heap::free_runtime_gen_locked`]'s reclamation invisible here — a freed
@@ -1103,13 +1101,6 @@ impl RuntimeCode {
             globals.insert(s, v);
         }
         RuntimeCode {
-            gens: std::array::from_fn(|_| ArcSwap::from_pointee(CodeSlabs::default())),
-            current_gen: AtomicUsize::new(0),
-            current_data_gen: AtomicUsize::new(crate::core::value::RT_DATA_GEN),
-            runtime_tag: next_runtime_tag(),
-            parking_closed: std::sync::atomic::AtomicBool::new(false),
-            gen_inflight: std::array::from_fn(|_| AtomicUsize::new(0)),
-            gen_version: AtomicU64::new(0),
             // The prelude's stability metadata, threaded in for exactly the reason its
             // privacy set is: `seeded` INSERTS the prelude's bindings rather than
             // re-evaluating them, so the `%register-meta` a `(meta …)` emits never fires
@@ -1148,55 +1139,7 @@ impl RuntimeCode {
             // for the reason privacy is: the bindings are inserted, so no `defdyn` re-runs.
             dynamics: RwLock::new(prelude_dynamics.iter().copied().collect()),
             globals: RwLock::new(globals),
-            global_generations: RwLock::new(SymbolMap::default()),
-            registry_lock: Mutex::new(HashSet::new()),
-            registry_writers: Mutex::new(RegistryWriters::default()),
-            dynamic_loaders: Mutex::new(HashSet::new()),
-            load_read_root: Mutex::new(None),
-            load_reads: Mutex::new(HashMap::new()),
-            load_registry_reads: Mutex::new(HashMap::new()),
-            global_writes: Mutex::new(None),
-            global_writes_on: AtomicBool::new(false),
-            load_journal: Mutex::new(LoadJournal::default()),
-            version: AtomicU64::new(0),
-            code_epoch: AtomicU64::new(0),
-            relocations: AtomicU64::new(0),
-            removals: AtomicU64::new(0),
-            undefined: RwLock::new(std::collections::HashSet::new()),
-            def_sites: RwLock::new(HashMap::new()),
-            positions: RwLock::new(crate::core::hashing::FastMap::default()),
-            jit_code_cache: RwLock::new(HashMap::new()),
-            shared_closures: RwLock::new(HashMap::new()),
-            jit_inline_cache: RwLock::new(HashMap::new()),
-            #[cfg(feature = "jit")]
-            suspend_latches: Mutex::new(SuspendLatches::default()),
-            declared_sigs: RwLock::new(SymbolMap::default()),
-            declared_sigs_version: AtomicU64::new(0),
-            declared_sig_owners: RwLock::new(HashMap::new()),
-            sig_declarers: RwLock::new(SymbolMap::default()),
-            prelude_sig_owners: std::sync::OnceLock::new(),
-            module_uses: RwLock::new(SymbolMap::default()),
-            type_scope_pending: RwLock::new(SymbolMap::default()),
-            image_files: Mutex::new(HashMap::new()),
-            image_modules: RwLock::new(HashSet::new()),
-            image_macros: RwLock::new(HashSet::new()),
-            absent_modules: RwLock::new(HashSet::new()),
-            drain_active: AtomicBool::new(false),
-            rt_dirty: AtomicBool::new(true),
-            drain_gen: AtomicUsize::new(0),
-            drain_epoch: AtomicU64::new(0),
-            drain_acked: AtomicU64::new(0),
-            drain_acks: RwLock::new(HashMap::new()),
-            free_epoch: AtomicU64::new(0),
-            stale_gen: AtomicU64::new(0),
-            aging: AtomicBool::new(false),
-            aged_count: AtomicU64::new(0),
-            migrated_units: AtomicUsize::new(0),
-            migrated_data_units: AtomicUsize::new(0),
-            rehomed_count: AtomicU64::new(0),
-            stage_walks: AtomicU64::new(0),
-            drain_forward: Mutex::new(None),
-            promote_lock: RwLock::new(()),
+            ..RuntimeCode::default()
         }
     }
 

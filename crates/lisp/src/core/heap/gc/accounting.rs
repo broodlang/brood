@@ -346,7 +346,7 @@ impl Heap {
     }
 
     /// Whether per-collection GC tracing is on for this process. Backs the
-    /// no-arg `(%)` query.
+    /// no-arg `(%gc-trace)` query.
     pub fn gc_trace(&self) -> bool {
         self.extras()
             .and_then(|e| e.gc_trace)

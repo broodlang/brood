@@ -413,9 +413,9 @@ macro_rules! handle {
             }
             /// A handle into the runtime's mutable shared code region, in code
             /// **generation 0** (the shorthand for the common single-generation
-            /// case). See [`runtime_gen`](Self::runtime_gen) for the 2-generation
-            /// RUNTIME collector (ADR-091): `code_gen` selects which
-            /// of the two live `CodeSlabs` this handle addresses.
+            /// case). See [`runtime_gen`](Self::runtime_gen) for the
+            /// generational RUNTIME collector (ADR-091): `code_gen` selects which
+            /// of the `CodeSlabs` this handle addresses.
             #[inline]
             pub fn runtime(index: usize) -> Self {
                 Self::runtime_gen(index, 0)

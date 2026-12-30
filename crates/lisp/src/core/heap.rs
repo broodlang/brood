@@ -538,7 +538,7 @@ pub(crate) struct HeapExtras {
     /// measured around [`collect`](Heap::collect)'s body (covers both the
     /// legacy flip and the generational path). Timing cost is two `Instant`
     /// reads per *collection* — noise against the µs–ms the collection itself
-    /// takes. Surfaced by `(%)` as `:pause-total-us` / `:pause-max-us` /
+    /// takes. Surfaced by `(%gc-stats)` as `:pause-total-us` / `:pause-max-us` /
     /// `:pause-last-us`.
     pub(crate) gc_ns_total: u64,
 
@@ -605,7 +605,7 @@ pub(crate) struct HeapExtras {
     /// Per-process GC **trace** switch (`(gc-trace on/off)`, defaulted from
     /// `BROOD_GC_TRACE`). When set, each minor/major collection prints a one-line
     /// summary to stderr — a Tier-1 observability aid for tests/benchmarks (the
-    /// numbers `(%)` reports as cumulative totals, but per collection as
+    /// numbers `(%gc-stats)` reports as cumulative totals, but per collection as
     /// they happen). Per-process like every other heap field: a spawned child
     /// starts from the `BROOD_GC_TRACE` default, not the parent's setting.
     /// `None` until set: the `BROOD_GC_TRACE` default, read lazily.
@@ -1048,7 +1048,7 @@ pub struct Heap {
     park_trim_mark: usize,
     /// Adaptive **RUNTIME**-collection trigger: the eval safepoint reclaims the shared
     /// code region once the RUNTIME closure count crosses this — in-place compaction when
-    /// this heap uniquely owns the runtime, else a step of the 2-generation collector.
+    /// this heap uniquely owns the runtime, else a step of the generational collector.
     /// Recomputed after each reclaim as `max(RT_GC_FLOOR, 2 * live)`, so the collector
     /// re-enters only as the region grows rather than bailing every safepoint.
     /// `usize::MAX` while [`gc_enabled`] is false. See [`rt_gc_floor`] and
@@ -1069,7 +1069,7 @@ pub struct Heap {
     /// the invariant "no compaction while a snapshot is live" holds *structurally* — any
     /// caller of the snapshot/restore protocol is covered, not just `%isolate`.
     /// [`runtime_collect_with`] bails while it's >0 (the choke point for both the auto
-    /// safepoint path — via [`rt_gc_due`] — and a manual `(%)`); the
+    /// safepoint path — via [`rt_gc_due`] — and a manual `(%runtime-collect)`); the
     /// isolate's `def`s become garbage at restore and are reclaimed by the next safepoint.
     /// `Cell` so the `&self` snapshot/restore can bump it; a counter (not a bool) so nested
     /// snapshots compose. [`rt_gc_due`]: Self::rt_gc_due
@@ -1893,7 +1893,7 @@ impl Heap {
     /// green-process floor (`FRONTIER.md` lever 1 puts the IC tables at 896 B/process,
     /// the largest single attributed item). Returns, per table, `(len, capacity, bytes)`
     /// with bytes derived from live CAPACITY and the real element size, so a `Vec` grown
-    /// past its contents reports the memory it actually holds. Read by `(%)`.
+    /// past its contents reports the memory it actually holds. Read by `(%ic-stats)`.
     #[cfg(feature = "dev-tools")]
     pub(crate) fn ic_table_stats(&self) -> ([(usize, usize, usize); 4], usize) {
         use std::mem::size_of;
@@ -1939,7 +1939,7 @@ impl Heap {
 
     /// Entry counts of the two source-position side tables — the LOCAL
     /// [`Heap::form_pos`] map and the shared RUNTIME [`RuntimeCode::positions`] map.
-    /// Measurement surface for the position-table cost; read by `(%)`.
+    /// Measurement surface for the position-table cost; read by `(%pos-stats)`.
     #[cfg(feature = "dev-tools")]
     pub(crate) fn pos_table_stats(&self) -> (usize, usize, usize, usize) {
         let (local, local_cap) = self

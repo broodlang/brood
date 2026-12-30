@@ -1432,20 +1432,6 @@ impl Heap {
         true
     }
 
-    /// Every global a registry update has written in this runtime — the derived answer to
-    /// "which globals does *loading* mutate rather than create?".
-    ///
-    /// A startup image is built from the `(reflect/global-names)` diff across a load (ADR-218), which
-    /// by construction cannot see a global that already existed and was only updated. Those
-    /// were named by hand and the list went stale three times, silently: `declared_sigs`
-    /// weakened the checker, seven ability registries governed dispatch with no
-    /// error when lost, and `*impl-from*` stopped cross-module `impl` conflicts being
-    /// reported. Both funnels record here instead, so the set is a consequence of the writes
-    /// rather than of anyone's memory. Which of them an image should *carry* stays policy, in
-    /// `std/tool/project.blsp`.
-    ///
-    /// Sorted by spelling, like `(reflect/global-names)` — a set iterates in hash order, and a
-    /// caller diffing two runs or asserting on the set wants neither that nor interner order.
     /// Record `names` as registries without writing them — the prelude-image loader's
     /// counterpart of the insert `registry_update` does on every write. A materialised
     /// prelude never calls `%registry-update!`, so the set the source boot built by
@@ -1609,6 +1595,20 @@ impl Heap {
             || self.prelude.registry_names.contains(&sym)
     }
 
+    /// Every global a registry update has written in this runtime — the derived answer to
+    /// "which globals does *loading* mutate rather than create?".
+    ///
+    /// A startup image is built from the `(reflect/global-names)` diff across a load (ADR-218), which
+    /// by construction cannot see a global that already existed and was only updated. Those
+    /// were named by hand and the list went stale three times, silently: `declared_sigs`
+    /// weakened the checker, seven ability registries governed dispatch with no
+    /// error when lost, and `*impl-from*` stopped cross-module `impl` conflicts being
+    /// reported. Both funnels record here instead, so the set is a consequence of the writes
+    /// rather than of anyone's memory. Which of them an image should *carry* stays policy, in
+    /// `std/tool/project.blsp`.
+    ///
+    /// Sorted by spelling, like `(reflect/global-names)` — a set iterates in hash order, and a
+    /// caller diffing two runs or asserting on the set wants neither that nor interner order.
     pub fn registry_names(&self) -> Vec<Symbol> {
         let mut names: Vec<Symbol> = self
             .runtime

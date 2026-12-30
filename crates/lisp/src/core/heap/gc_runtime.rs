@@ -1,5 +1,5 @@
 //! The RUNTIME code-region collector — the shared, append-only code region's
-//! two-generation aging + single-process compaction, node-liveness drain, and
+//! aging (two spaces of two generations, ADR-1031) + single-process compaction, node-liveness drain, and
 //! live-globals migration (ADR-091). A child of `heap`, split out of `gc.rs`
 //! (which keeps the per-process LOCAL nursery/old collector): these methods and
 //! free helpers only touch the RUNTIME region and are independent of the LOCAL
@@ -268,38 +268,6 @@ impl Heap {
         self.runtime.aging.store(false, Ordering::Release);
     }
 
-    /// **RUNTIME collector — Stage 4 (live-globals migration, ADR-091).** Re-export the
-    /// live globals from the just-aged-out generation `old_gen` into the current
-    /// generation — the piece that makes whole-generation reclamation actually
-    /// *converge*. Returns how many bindings it migrated.
-    ///
-    /// **Why it's needed.** [`age_runtime`](Self::age_runtime) only flips which slot new
-    /// code lands in; it moves no existing binding. Because Brood's `def` is per-global
-    /// (not a whole-module reload that replaces *all* of a module's functions as a
-    /// unit), a global defined once and never redefined would stay in `old_gen`
-    /// forever and pin it — so the generation never drains and can never be freed. This
-    /// copies each live global's RUNTIME sub-graph into the current generation and
-    /// repoints the shared globals table at the copy, so `old_gen` is left holding only
-    /// superseded versions plus whatever in-flight process state still references it —
-    /// which drains as those calls finish (old code vs current code).
-    ///
-    /// **How it stays safe under concurrency** (this runs on `&self` — the runtime is
-    /// shared, no unique ownership):
-    /// - It copies into the *current* generation's `boxcar` slab, which peer processes'
-    ///   `def`/`promote` also append to — lock-free concurrent appends give disjoint
-    ///   indices, so there's no collision.
-    /// - It does **not** touch any process's private roots (stacks, captured closures);
-    ///   those keep their `old_gen` handles, which stay valid because `old_gen` is
-    ///   *retained* (not freed) until the Stage-3 drain says it's unreferenced.
-    /// - The reconcile installs a migrated handle **only if the global still resides in
-    ///   `old_gen`** — a concurrent redefinition moves the binding to the current
-    ///   generation, and that newer value wins (its handle isn't in `old_gen`, so the
-    ///   migrated copy is skipped and simply becomes unreferenced, reclaimed later).
-    ///   This needs no value-equality: after aging, `old_gen` is frozen — the *only*
-    ///   way a binding leaves it is a redefinition into the current generation.
-    ///
-    /// A no-op (returns 0) unless a prior [`age_runtime`](Self::age_runtime) left
-    /// `old_gen != cur_gen` and `old_gen` is non-empty.
     /// **RUNTIME collector — Stage 5 soundness (ADR-091).** Re-home a value resident
     /// in a *non-current* RUNTIME generation into the current generation, deep-copying
     /// its code tree (the same flush [`migrate_live_globals`] uses). A value already in
@@ -631,6 +599,38 @@ impl Heap {
         }
     }
 
+    /// **RUNTIME collector — Stage 4 (live-globals migration, ADR-091).** Re-export the
+    /// live globals from the just-aged-out generation `old_gen` into the current
+    /// generation — the piece that makes whole-generation reclamation actually
+    /// *converge*. Returns how many bindings it migrated.
+    ///
+    /// **Why it's needed.** [`age_runtime`](Self::age_runtime) only flips which slot new
+    /// code lands in; it moves no existing binding. Because Brood's `def` is per-global
+    /// (not a whole-module reload that replaces *all* of a module's functions as a
+    /// unit), a global defined once and never redefined would stay in `old_gen`
+    /// forever and pin it — so the generation never drains and can never be freed. This
+    /// copies each live global's RUNTIME sub-graph into the current generation and
+    /// repoints the shared globals table at the copy, so `old_gen` is left holding only
+    /// superseded versions plus whatever in-flight process state still references it —
+    /// which drains as those calls finish (old code vs current code).
+    ///
+    /// **How it stays safe under concurrency** (this runs on `&self` — the runtime is
+    /// shared, no unique ownership):
+    /// - It copies into the *current* generation's `boxcar` slab, which peer processes'
+    ///   `def`/`promote` also append to — lock-free concurrent appends give disjoint
+    ///   indices, so there's no collision.
+    /// - It does **not** touch any process's private roots (stacks, captured closures);
+    ///   those keep their `old_gen` handles, which stay valid because `old_gen` is
+    ///   *retained* (not freed) until the Stage-3 drain says it's unreferenced.
+    /// - The reconcile installs a migrated handle **only if the global still resides in
+    ///   `old_gen`** — a concurrent redefinition moves the binding to the current
+    ///   generation, and that newer value wins (its handle isn't in `old_gen`, so the
+    ///   migrated copy is skipped and simply becomes unreferenced, reclaimed later).
+    ///   This needs no value-equality: after aging, `old_gen` is frozen — the *only*
+    ///   way a binding leaves it is a redefinition into the current generation.
+    ///
+    /// A no-op (returns 0) unless a prior [`age_runtime`](Self::age_runtime) left
+    /// `old_gen != cur_gen` and `old_gen` is non-empty.
     pub fn migrate_live_globals(&self, old_gen: usize) -> usize {
         let dest_gen = self.runtime.current_of(old_gen);
         // Nothing to move when everything this cycle vacates is empty — the data
@@ -930,7 +930,7 @@ impl Heap {
         // concurrently with an aging cycle (which flips `current_gen` and migrates the live
         // image into the other slot) nor with a second freer.
         //
-        // Before this, `free_drained_gen` validated the drain and then read `drain_gen()`
+        // Before this, `free_drained_gen` validated the drain and then read the drained generation
         // *separately*, and the free itself ran outside `begin_aging`'s CAS. Two processes
         // could both pass the validation and both enter; the first frees and ends the drain,
         // a third then ages — flipping `current_gen` to the just-freed slot and migrating
@@ -939,7 +939,7 @@ impl Heap {
         // points into an empty `boxcar`: `expect("runtime closure handle")`, or a recycled
         // slot read. The shorter variant needs no double-entry at all, only the split read:
         // validate for gen 0, someone else frees and re-arms a drain of gen 1, then
-        // `drain_gen()` returns 1 and this frees a generation that is neither drained nor
+        // the drained generation returns 1 and this frees a generation that is neither drained nor
         // dead. A milder outcome of the same race — a late `end_gen_drain` clearing a newly
         // armed drain — wedges aging permanently behind the 2-versions-max back-pressure,
         // so the region grows without bound.
@@ -1085,8 +1085,34 @@ impl Heap {
     /// them when it frees a generation (as [`runtime_collect`] already does) rather
     /// than treating a cached handle as a live pin. Only the live VM arms — which
     /// are mid-execution and can't be cleared — are scanned.
+    ///
+    /// **Never throttled**, unlike the private probe below: it decides an actual free.
     pub fn runtime_gen_referenced(&self, generation: usize) -> bool {
-        self.runtime_gen_referenced_impl(self.cycle_set(generation), true)
+        let vacated = self.cycle_set(generation);
+        // An empty generation slot is trivially dead — the common case (normal runs
+        // never age, so `gens[1]` stays empty and this short-circuits).
+        if vacated.all_empty(&self.runtime) {
+            return false;
+        }
+        // `visited` keys on (gen, index): every generation counts its cells from 0.
+        let mut visited: Visited = FastSet::default();
+        let mut visited_env: FastSet<(usize, usize)> = FastSet::default();
+        let mut work: Vec<Value> = Vec::new();
+        let mut env_work: Vec<EnvId> = Vec::new();
+        self.seed_phase1_and_walk(
+            vacated,
+            true,
+            &mut work,
+            &mut env_work,
+            &mut visited,
+            &mut visited_env,
+        ) || self.seed_phase2_and_walk(
+            vacated,
+            &mut work,
+            &mut env_work,
+            &mut visited,
+            &mut visited_env,
+        )
     }
 
     /// The **private-only** reachability probe: like [`runtime_gen_referenced`] but
@@ -1204,37 +1230,6 @@ impl Heap {
             self.p2_dirty_epoch.set(u64::MAX);
         }
         dirty
-    }
-
-    /// The authoritative reachability probe used by the drain-completion / free path
-    /// ([`runtime_gen_referenced`]): both phases, seeding the shared globals + `(sig …)`
-    /// roots too, and **never throttled** — it decides an actual free, so it always walks.
-    fn runtime_gen_referenced_impl(&self, vacated: GenSet, include_shared: bool) -> bool {
-        // An empty generation slot is trivially dead — the common case (normal runs
-        // never age, so `gens[1]` stays empty and this short-circuits).
-        if vacated.all_empty(&self.runtime) {
-            return false;
-        }
-        // `visited` keys on (gen, index): the two generations share one index space,
-        // so a bare slab index would conflate gen-0 #5 with gen-1 #5.
-        let mut visited: Visited = FastSet::default();
-        let mut visited_env: FastSet<(usize, usize)> = FastSet::default();
-        let mut work: Vec<Value> = Vec::new();
-        let mut env_work: Vec<EnvId> = Vec::new();
-        self.seed_phase1_and_walk(
-            vacated,
-            include_shared,
-            &mut work,
-            &mut env_work,
-            &mut visited,
-            &mut visited_env,
-        ) || self.seed_phase2_and_walk(
-            vacated,
-            &mut work,
-            &mut env_work,
-            &mut visited,
-            &mut visited_env,
-        )
     }
 
     /// **Phase 1** of the RUNTIME-generation reachability probe — the CHEAP roots, walked
@@ -1471,7 +1466,7 @@ impl Heap {
 
     /// Drive the transitive reachability walk over the seeded `work`/`env_work` lists to
     /// fixpoint, following every RUNTIME sub-handle; return `true` the instant a handle in
-    /// generation `gen` is seen. Shared by both phases of `runtime_gen_referenced_impl`
+    /// generation `gen` is seen. Shared by both phases of `runtime_gen_referenced`
     /// (the `visited` sets carry across phases so Phase 2 never re-walks Phase 1's graph).
     ///
     /// EVERY kind counts: a string, a bignum, a rope, a range in the draining generation
@@ -1699,8 +1694,6 @@ impl Heap {
         self.runtime.rt_dirty.store(false, Ordering::Relaxed);
     }
 
-    /// The generation currently being drained (meaningful only while
-    /// [`drain_active`](Self::drain_active)).
     /// The current drain's `(epoch, generation)` read as one snapshot — the identity a
     /// freer must carry from validation through to the destructive store, so it cannot free
     /// a generation a *newer* drain armed. See [`free_runtime_gen`](Self::free_runtime_gen).
@@ -1711,19 +1704,6 @@ impl Heap {
         (epoch, generation)
     }
 
-    pub fn drain_gen(&self) -> usize {
-        self.runtime.drain_gen.load(Ordering::Relaxed)
-    }
-
-    /// **RUNTIME collector — Stage 3b (this process's cooperative report).** If a
-    /// drain is armed, probe whether *this* process still references the draining
-    /// generation ([`runtime_gen_referenced`](Self::runtime_gen_referenced)) and
-    /// record the result under `pid`: a **clean** process acks the current epoch; a
-    /// process that still references the generation drops its ack, so it pins the
-    /// generation until it reports clean at a later safepoint. A no-op when no drain
-    /// is armed. Called at the eval safepoint and just before a process parks
-    /// (Stage 3c wires those); safe to call from any of the runtime's processes
-    /// (each writes only its own pid's entry, under the shared lock).
     /// Should this safepoint run its drain self-report? Advances the per-heap tick and returns
     /// true once every [`DRAIN_REPORT_STRIDE`] frames — a `Cell` read/write, **no shared
     /// atomic**, so a throttled frame is nearly free. See the const for why every-frame
@@ -1738,6 +1718,15 @@ impl Heap {
         t.is_multiple_of(DRAIN_REPORT_STRIDE)
     }
 
+    /// **RUNTIME collector — Stage 3b (this process's cooperative report).** If a
+    /// drain is armed, probe whether *this* process still references the draining
+    /// generation ([`runtime_gen_referenced`](Self::runtime_gen_referenced)) and
+    /// record the result under `pid`: a **clean** process acks the current epoch; a
+    /// process that still references the generation drops its ack, so it pins the
+    /// generation until it reports clean at a later safepoint. A no-op when no drain
+    /// is armed. Called at the eval safepoint and just before a process parks
+    /// (Stage 3c wires those); safe to call from any of the runtime's processes
+    /// (each writes only its own pid's entry, under the shared lock).
     pub fn report_gen_liveness(&self, pid: u64) {
         let rt = &self.runtime;
         if !rt.drain_active.load(Ordering::Acquire) {
@@ -1836,44 +1825,6 @@ impl Heap {
         live_pids.iter().all(|pid| acks.get(pid) == Some(&epoch))
     }
 
-    /// **RUNTIME collector — Step 2a (out-of-place evacuation).** Trace the live
-    /// RUNTIME code reachable from the global bindings + this process's operand roots
-    /// and *copy* it into a fresh [`CodeSlabs`], returning `(new_slabs, forwarding)`.
-    /// Installs nothing and mutates nothing live — purely an evacuation preview, the
-    /// safe foundation for the single-process in-place compaction swap it feeds. (The
-    /// *shared*-runtime case is reclaimed by the 2-generation collector instead —
-    /// ADR-091 — not by a stop-the-world.) Single-process root view.
-    fn runtime_evacuate(&self) -> (CodeSlabs, RuntimeForward) {
-        let new = CodeSlabs::default();
-        // Same-generation compaction: copy from the current gen back into itself.
-        let cg = self.runtime.cur_gen();
-        let mut forward = self.runtime.forward_out_of(cg, cg);
-        let mut roots: Vec<Value> = self.runtime.globals_read().values().copied().collect();
-        roots.extend(self.roots.iter().copied());
-        roots.extend(self.staged_values());
-        // Delivered-message slots (L1) — a root set here too, so this preview cannot
-        // disagree with what `runtime_collect_with` actually evacuates.
-        roots.extend(self.msg_roots.iter().flat_map(|t| t.slots.iter()).copied());
-        let cur = self.runtime.cur_code();
-        for r in roots {
-            flush_rt_value(&cur, &new, &mut forward, r);
-        }
-        (new, forward)
-    }
-
-    /// Test/diagnostic hook for Step 2a: `(total RUNTIME closures, live closures in
-    /// the evacuated region, evacuated-region verifier passed)`. `live` should equal
-    /// [`runtime_live_closure_count`](Self::runtime_live_closure_count) and the
-    /// verifier ([`verify_rt_slabs`]) confirms no handle dangles outside the new,
-    /// compacted region.
-    pub fn runtime_evacuate_check(&self) -> (usize, usize, bool) {
-        let total = self.runtime.cur_code().closures.count();
-        let (new, _forward) = self.runtime_evacuate();
-        let live = new.closures.count();
-        let ok = verify_rt_slabs(&new);
-        (total, live, ok)
-    }
-
     /// **RUNTIME collector — Step 2b (in-place compaction).** Reclaim superseded
     /// RUNTIME code by compacting the region to its live set and rewriting every
     /// reference to it. Returns `Some((before, after))` closure counts, or `None` if
@@ -1882,11 +1833,11 @@ impl Heap {
     /// **Safety gate — `Arc::get_mut`.** Runs only when *this* heap uniquely owns the
     /// runtime `Arc` — i.e. no other process/thread can be reading the code region
     /// concurrently. That makes it sound without any stop-the-world; when the runtime is
-    /// shared it returns `None` (the 2-generation collector reclaims that case instead —
+    /// shared it returns `None` (the generational collector reclaims that case instead —
     /// ADR-091). The eval safepoint calls it automatically once churn
     /// crosses [`rt_gc_threshold`](Self::rt_gc_threshold)
     /// ([`maybe_runtime_collect`](Self::maybe_runtime_collect)); the
-    /// `(%)` builtin is the explicit/force form.
+    /// `(%runtime-collect)` builtin is the explicit/force form.
     ///
     /// One pass, evacuate-and-rewrite: every RUNTIME handle in the globals, both
     /// LOCAL generations (`local`+`old`), the operand/env roots, and the dynamic-
@@ -2094,10 +2045,6 @@ impl Heap {
         )
     }
 
-    /// Enter a window in which RUNTIME compaction is suppressed (see
-    /// [`rt_collect_block`](Self::rt_collect_block)). Called by [`Self::snapshot_globals`]
-    /// so an outstanding globals snapshot can't be relocated out from under it; re-entrant,
-    /// paired with [`Self::end_rt_collect_block`] (from [`Self::restore_globals`]).
     /// Start this fresh process's check of the shared region where its spawner's stands,
     /// not at the floor. The threshold is on the size of a region every process shares, so
     /// the spawner's is the child's too. At the floor, a child of a program whose shared
@@ -2111,6 +2058,10 @@ impl Heap {
         }
     }
 
+    /// Enter a window in which RUNTIME compaction is suppressed (see
+    /// [`rt_collect_block`](Self::rt_collect_block)). Called by [`Self::snapshot_globals`]
+    /// so an outstanding globals snapshot can't be relocated out from under it; re-entrant,
+    /// paired with [`Self::end_rt_collect_block`] (from [`Self::restore_globals`]).
     pub(crate) fn begin_rt_collect_block(&self) {
         self.rt_collect_block
             .set(self.rt_collect_block.get().saturating_add(1));
@@ -2136,7 +2087,7 @@ impl Heap {
     /// ownership: when this heap **uniquely owns** the runtime `Arc` (single-process /
     /// quiescent), [`runtime_collect_with`](Self::runtime_collect_with) compacts in place
     /// (sound without stop-the-world); when the runtime is **shared** with live processes
-    /// it can't compact, so the 2-generation collector drives instead
+    /// it can't compact, so the generational collector drives instead
     /// ([`advance_runtime_multigen`](Self::advance_runtime_multigen) — age/migrate/drain/
     /// free, ADR-091).
     ///
@@ -2338,12 +2289,10 @@ impl Heap {
 // map, exactly mirroring the LOCAL GC's `flush_*` but over `CodeSlabs` (`boxcar`,
 // `OnceLock` closures/envs) and RUNTIME handles. It **installs nothing** — it feeds
 // the single-process in-place compaction swap. (Reclamation on a *shared* runtime is
-// handled by the 2-generation collector — ADR-091 — rather than a stop-the-world.)
+// handled by the generational collector — ADR-091 — rather than a stop-the-world.)
 // Out-of-place means it cannot corrupt the live region; it's the safe, testable
 // algorithmic foundation.
 
-/// Old→new RUNTIME index maps, one per slab kind (the RUNTIME counterpart of
-/// [`FlushForward`] — but no generation epoch: RUNTIME handles are region+index).
 /// A set of RUNTIME generations: what one cycle vacates and frees together
 /// ([`Heap::cycle_set`]).
 #[derive(Clone, Copy)]
@@ -2373,6 +2322,8 @@ impl GenSet {
     }
 }
 
+/// Old→new RUNTIME index maps, one per slab kind (the RUNTIME counterpart of
+/// [`FlushForward`] — but no generation epoch: RUNTIME handles are region+index).
 #[derive(Default)]
 pub(super) struct RuntimeForward {
     /// Each map is keyed by the source cell's generation and index ([`rt_pos_key`]): a map
@@ -2633,7 +2584,7 @@ fn flush_rt_value_grown(
     // Only forward handles resident in the *source* generation; a handle already in
     // the destination generation (or PRELUDE, whose `region() != RUNTIME`) is left
     // untouched — load-bearing for cross-generation migration, where a live global's
-    // graph can already straddle both generations.
+    // graph can already straddle generations.
     match v.unpack() {
         ValueRef::Pair(id) if id.region() == RUNTIME && forward.copies_from(id.code_gen()) => {
             Value::pair(flush_rt_pair(old, new, forward, id))
