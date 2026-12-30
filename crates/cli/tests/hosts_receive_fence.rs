@@ -92,3 +92,70 @@ fn an_arm_whose_callee_receives_is_refused_by_name_and_never_parks_dirty() {
         "{dirty} receives parked their OS worker (dirty blocks): a native arm hosted a receive"
     );
 }
+
+/// `host` reaches its `receive` through a computed head (`(get repo :wait)`), which the refusal
+/// above cannot follow, so it goes native. The first process to wait in it blocks a worker,
+/// once; it must take `host` off native code as it blocks, so that the forty that call it while
+/// the first still waits can park (KI-496: the latch came at the first one's exit, and all
+/// forty-one held a thread).
+const CROWD: &str = r#"
+(defn wait-one () (receive (value value)))
+(defn host (repo base) (+ base ((get repo :wait))))
+(defn feed (left) (when (> left 0) (send (self) 1) (feed (- left 1))))
+(defn heat (repo left total)
+  (if (= left 0) total (heat repo (- left 1) (+ total (host repo 0)))))
+(defn main ()
+  (let (repo {:wait wait-one} root (self))
+    ;; Compiling happens in the background: heat, let it land, and run it native.
+    (each (range 4) (fn (_) (feed 5000) (heat repo 5000 0) (proc/sleep 150)))
+    (let (first-in (spawn (send root [:answer (host repo 41)])))
+      (proc/sleep 300)
+      (let (crowd (map (range 40) (fn (_) (spawn (send root [:answer (host repo 41)])))))
+        (proc/sleep 300)
+        (each (cons first-in crowd) (fn (pid) (send pid 1)))
+        (io/puts "answers"
+                 (fold (range 41) 0
+                       (fn (total _) (+ total (receive ([:answer n] n) (after 20000 0))))))))))
+(main)
+"#;
+
+#[test]
+fn the_first_process_to_block_in_a_native_arm_takes_it_off_native_code() {
+    let path =
+        std::env::temp_dir().join(format!("brood-blocking-host-{}.blsp", std::process::id()));
+    std::fs::write(&path, CROWD).expect("write program");
+    let out = Command::new(env!("CARGO_BIN_EXE_brood"))
+        .env("BROOD_NO_CHECK", "1")
+        .env("BROOD_NO_CRASH_REPORT", "1")
+        .env("BROOD_JIT_BAIL_TRACE", "1")
+        // At the eager threshold the spawned thunk goes native too, and the few already in it
+        // when its first one blocks are a second, timing-dependent count.
+        .env_remove("BROOD_JIT_EAGER")
+        .env_remove("BROOD_TIER")
+        .arg(&path)
+        .output()
+        .expect("run brood");
+    let _ = std::fs::remove_file(&path);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("answers 1722"),
+        "the waits did not all round-trip:\n{stdout}\n{stderr}"
+    );
+    if !stderr.lines().any(|l| l.starts_with("[jit-")) {
+        eprintln!("hosts_receive_fence: no JIT activity at all, so nothing can block: vacuous");
+        return;
+    }
+    let blocked = stderr
+        .lines()
+        .filter(|l| l.contains("dirty-receive-block"))
+        .count();
+    assert!(
+        blocked >= 1,
+        "nobody blocked under `host`, so it was not native and this proves nothing:\n{stderr}"
+    );
+    assert!(
+        blocked <= 3,
+        "{blocked} of 41 processes held an OS thread: `host` stayed native while the first waited"
+    );
+}

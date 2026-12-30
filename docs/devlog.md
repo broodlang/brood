@@ -5858,3 +5858,7 @@ and carried it in an `i64` register that refuses it at every entry: sixteen deop
 **2026-12-30 — `<` between a float and an exact number compares their values (ADR-1034).** It rounded the exact one to a float, so
 `(<= 9007199254740993 9007199254740992.0)` was `true` and `(<= 0.1 0.1M)` too; both are `false`. A break only for near-ties. Pure float code costs
 what it did, an int beside a float about 5 instructions more in a native loop, and sorting ints with floats half of what it did.
+
+**2026-12-30: the first process to block takes its host off native code (KI-496).** A function that reaches a `receive` through a computed head went
+native, and every process that called it while the first one waited held an OS thread. The first to block now latches it as it blocks: 41 held threads
+became 1 in the guard, and the race that failed 1 run in 120 is at 0 of 1,200.

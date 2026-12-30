@@ -250,15 +250,13 @@ pub(crate) fn vm_resume_deopt(
 /// arm that hosts a parking receive therefore belongs on the VM: latch it `BAILED` on the
 /// FIRST occurrence (one park is proof of shape, unlike a type-deopt, which needs 16 to
 /// separate thrash from noise). Arms are shared (ADR-215), so one latch heals every
-/// process; a park under a native→native chain latches every arm on it, innermost first,
-/// as each activation exits ([`blame_enclosing_gateway`]).
+/// process: the arm Rust entered last as it blocks ([`latch_blocking_host`]), and every arm of
+/// a native→native chain, innermost first, as each activation exits
+/// ([`blame_enclosing_gateway`]).
 ///
-/// The latch is mostly LATENT today: the `%receive` fence only catches a direct `%receive`
-/// call, and the shapes that would host one indirectly are fenced by other means — a `def`-
-/// named closure gate-bails like any named defn, and a single-non-tail-call anonymous
-/// closure gets no spill slots (`jit_spill_reserve`) and bails mid-emit. Keep it as the
-/// scheduler's safety net: admitting such arms (partial lowering, a wider subset) without
-/// it causes liveness failures under load.
+/// It is the safety net for what [`arm_hosts_receive`] cannot see before the lowering: a
+/// computed head (`((get repo :exec) …)`), a callee not compiled yet. Without it such arms
+/// cause liveness failures under load.
 #[cfg(feature = "jit")]
 pub(crate) fn jit_latch_suspend_host(heap: &Heap, arm: &CompiledArm) {
     if crate::diagnostics::debug_flags::jit_bail_trace() {
@@ -278,6 +276,27 @@ pub(crate) fn jit_latch_suspend_host(heap: &Heap, arm: &CompiledArm) {
     if let Some(key) = arm.share_key(heap.code_relocations()) {
         heap.jit_shared_retract(key);
         heap.jit_suspend_latch_function(key);
+    }
+}
+
+/// Latch the native arm a `receive` is about to block its worker under, before it blocks.
+///
+/// The exits latch too ([`jit_suspend_feedback`]), but an exit comes only once the message has:
+/// until then every other process that called the function entered the same native code and
+/// blocked a worker of its own (KI-496: 26 clients of a pool, where the up-front refusal could
+/// not see the `receive` through a computed head). This names the activation Rust entered last;
+/// one that encloses it latches at its exit, or here when it is next the last.
+#[cfg(feature = "jit")]
+#[cold]
+pub(crate) fn latch_blocking_host(heap: &Heap) {
+    use std::sync::atomic::Ordering::Acquire;
+    if heap.native_host_code == 0 {
+        return;
+    }
+    if let Some(arm) = jit_arm_for_code(heap.native_host_code as *const u8)
+        && arm.jit_code.load(Acquire) != crate::jit::BAILED
+    {
+        jit_latch_suspend_host(heap, &arm);
     }
 }
 

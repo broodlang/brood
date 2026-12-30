@@ -1937,6 +1937,8 @@ fn scan_until_answered(
                 if crate::process::in_capture_run() {
                     heap.blocked_under_gateway = heap.cur_native_gateway;
                     crate::process::scheduler::note_dirty_receive_block();
+                    #[cfg(feature = "jit")]
+                    crate::eval::compile::latch_blocking_host(heap);
                     // Under the JIT's bail-trace flag, name the token too: `token=0` is
                     // the UNLATCHABLE class — no JIT gateway alive, i.e. the nesting is a
                     // Rust-native shape (a builtin HOF's `vm_apply` driver, a `try`

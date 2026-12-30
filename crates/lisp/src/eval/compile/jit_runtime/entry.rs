@@ -135,6 +135,7 @@ pub(crate) fn enter_native(heap: &mut Heap, entry: NativeEntry, out: *mut Value)
     heap.native_gateway_seq += 1;
     let gateway = heap.native_gateway_seq;
     let saved_gw = std::mem::replace(&mut heap.cur_native_gateway, gateway);
+    let saved_host = std::mem::replace(&mut heap.native_host_code, code as usize);
     let mut ctx = crate::jit::JitCallCtx::from_heap(heap);
     ctx.unwind = entry.unwind as u8;
     // Every native entry finishes a staged tail call nested (`finish_nested`), so its
@@ -149,6 +150,7 @@ pub(crate) fn enter_native(heap: &mut Heap, entry: NativeEntry, out: *mut Value)
     };
     let outcome = f(heap as *mut Heap, entry.base as i64, out, &mut ctx);
     heap.cur_native_gateway = saved_gw;
+    heap.native_host_code = saved_host;
     heap.set_ic_bases(saved_bases);
     heap.jit_force_vm = saved_force_vm;
     heap.jit_native_depth = depth;

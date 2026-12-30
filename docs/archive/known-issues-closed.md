@@ -16,6 +16,27 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-496 — native code that hosts a wait was taken off too late ✅ fixed 2026-12-30
+
+**Symptom.** `closure_copy_stays_compiled.rs`, `a_closure_inside_a_spawned_capture_stays_compiled`: "18 processes ran at once on 12 workers", once in a
+full run on a loaded machine. Thirty copies of the test at once failed about 1 run in 120, with 14 to 72 processes running.
+
+**Cause.** A `receive` under a native frame cannot park, so it blocks its worker. `arm_hosts_receive` refuses an arm whose named callees reach a
+`receive`; a computed head (`((get repo :exec) pool n)`) it cannot follow, and reads as "no receive". Such an arm went native in the middle of a crowd, and
+`jit_latch_suspend_host` took it off only when the first blocked activation **exited**: every process that entered before then blocked a worker too.
+
+**Why it survived.** Threads, not answers: the scheduler starts another thread for each blocked worker. It needs the arm to tier up while a crowd is
+calling it, so it never failed alone (0 of 200), nor with `BROOD_TIER=1`, and `jit_suspend_latch.rs` counts blocks after the first exit.
+
+**Fix.** The heap names the native code Rust entered last (`native_host_code`), and a `receive` about to block its worker latches that arm there and then
+(`latch_blocking_host`). The latch at the exit stays, for the activations that enclose it. What remains: the processes already inside an arm when its
+first one blocks, at most one for each worker. The cost is two loads and two stores for each entry from Rust, inside the noise of a loop that does little
+else. Whether KI-413 (a pool's processes alive and not running) had this in it is not known.
+
+**Guard.** `hosts_receive_fence.rs`, `the_first_process_to_block_in_a_native_arm_takes_it_off_native_code`: one process waits in a native arm, then forty
+more call it. 0 failures in 240 runs under load; without the latch, 24 of 24 ("41 of 41 processes held an OS thread"), with contracts and without. The
+race of the symptom: 0 of 1,200.
+
 ## KI-495 — a NaN left a list of ratios unsorted ✅ fixed 2026-12-30
 
 `compare` promises a total order, in which NaN is last (KI-75). Its ratio-against-float arm answered `Equal` for NaN, which that fix missed:

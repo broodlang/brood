@@ -1452,6 +1452,11 @@ pub struct Heap {
     #[cfg_attr(not(feature = "jit"), allow(dead_code))] // only native code's callbacks set it
     pub(crate) jit_tail_native_error: bool,
     pub(crate) cur_native_gateway: u64,
+    /// The address of the native code Rust entered last and that is still running (0: none):
+    /// the arm a `receive` that is about to block its worker takes off native code there and
+    /// then (`latch_blocking_host`), before the next process enters it.
+    #[cfg_attr(not(feature = "jit"), allow(dead_code))]
+    pub(crate) native_host_code: usize,
     pub(crate) blocked_under_gateway: u64,
     /// Overflow sentinel for the unboxed-`i64` fast path (the register calling convention for
     /// int-only recursive arms). That path carries args/results as raw `i64` in registers and
@@ -2255,6 +2260,7 @@ impl Heap {
             jit_error_site: u32::MAX,
             jit_tail_native_error: false,
             cur_native_gateway: 0,
+            native_host_code: 0,
             blocked_under_gateway: 0,
             jit_i64_overflow: false,
             redirect_offer: 0,

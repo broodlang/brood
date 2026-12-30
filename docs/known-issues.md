@@ -67,24 +67,6 @@ the scheduler, dist, GC or the JIT — run it repeatedly.
 
 (An open entry's `## KI-N` section goes here until it is resolved.)
 
-## KI-496 — native code that hosts a wait is taken off too late 🔴 open 2026-12-30
-
-**Symptom.** `closure_copy_stays_compiled.rs`, `a_closure_inside_a_spawned_capture_stays_compiled`: "18 processes ran at once on 12 workers". Seen once
-in a full run on a loaded machine; not caused by the change under test (15 failures in 1,800 runs without it, 15 in 1,800 with it).
-
-**Reproduce.** Thirty copies of the test at once, twenty rounds: about 1 run in 120 fails, with 14 to 72 processes running. With `BROOD_TIER=1`
-0 of 1,500; with `BROOD_JIT_EAGER=1` 0 of 900. Alone, 0 of 200.
-
-**Cause** (from `BROOD_JIT_BAIL_TRACE=1`). A `receive` under a native frame cannot park, so it blocks its worker. `arm_hosts_receive` refuses an arm whose
-named callees reach a `receive`, before it is lowered; a computed head (`((get repo :exec) pool n)`) it cannot follow, and reads as "no receive". Such an
-arm goes native after enough calls, here in the middle of a crowd, and `jit_latch_suspend_host` takes it off again only when the first blocked activation
-**exits**. Every process that enters it before then blocks a worker too: 26 in the traced run.
-
-**Consequence.** Threads, not answers: the scheduler starts another thread for each blocked worker, and all of it ends at the first exit. A wait that
-does not end keeps them. Whether KI-413 (a pool's processes alive and not running) has this in it is not known.
-
-**Direction.** Latch where the first one blocks (`mailbox.rs`, the dirty block), not where it returns.
-
 ## KI-413 — the mur forge's pool and connection processes stopped running, alive, for a week ⚠️ watching 2026-11-26
 
 **Symptom.** mur.fly.dev (Brood 1383f37, one shared vCPU, 512 MB with ~80 MB free, 2 workers,
@@ -143,7 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
-| KI-496 | **on a busy machine, processes that wait can each hold an OS thread for a while**: an arm that reaches a `receive` through a computed head (`((get repo :exec) …)`) is not refused by `arm_hosts_receive`, goes native in the middle of a crowd, and is latched off only when the first blocked activation EXITS; every process that enters meanwhile blocks too. `closure_copy_stays_compiled.rs` fails 1 run in 120 with 30 copies at once (18 to 72 running on 12 workers), 0 of 1,500 without the JIT | 🔴 **open** 2026-12-30: latch when the first one blocks, not when it returns |
+| KI-496 | **on a busy machine, processes that wait could each hold an OS thread**: an arm that reaches a `receive` through a computed head goes native, and was latched off only when the first blocked activation EXITED, so every process that entered meanwhile blocked too | ✅ **fixed** 2026-12-30: the first process to block latches it as it blocks |
 | KI-495 | **`sort` left a list of ratios unsorted when it held a NaN**: `(compare 1/2 nan)` was 0, "equal", where every other number is below NaN | ✅ **fixed** 2026-12-30: one function answers for every exact number |
 | KI-494 | **`nest check` answered from another directory's verdict**: a file that uses a module found beside it was clean from everywhere once it had been checked there, and an edit to that module was not seen | ✅ **fixed** 2026-12-30: a verdict that rests on a module outside the project is not kept |
 | KI-493 | **`reflect/expr-type` wrote some types in a form no `sig` can read**: `nil`, or any string but `""`, came out as a list of every kind joined by a bar | ✅ **fixed** 2026-12-30: a member that leaves a value out is written apart, `(or nil (and string (not "")))` |
