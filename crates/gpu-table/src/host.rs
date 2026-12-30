@@ -351,6 +351,7 @@ impl Host {
                         size.width, size.height, size.depth_or_array_layers, texture.format
                     )
                 })?;
+                said_if_large(&texture);
                 return Ok(self.kept().things.put(Thing::Texture(texture)));
             }
             other => other,
@@ -1295,4 +1296,44 @@ unsafe extern "C" fn pass_timestamp(
         }
         Ok(())
     });
+}
+
+/// About how many bytes of the card `texture` takes: every level and sample of it, by its
+/// format's texel (a depth format's as four bytes where it says none).
+fn texture_bytes(texture: &wgpu::Texture) -> u64 {
+    let size = texture.size();
+    let texel = u64::from(texture.format().block_copy_size(None).unwrap_or(4));
+    let (wide, high) = texture.format().block_dimensions();
+    let level = |level: u32| {
+        let side = |whole: u32, block: u32| u64::from((whole >> level).max(1).div_ceil(block));
+        side(size.width, wide) * side(size.height, high) * texel
+    };
+    (0..texture.mip_level_count()).map(level).sum::<u64>()
+        * u64::from(size.depth_or_array_layers)
+        * u64::from(texture.sample_count())
+}
+
+/// With `BROOD_GUI_GPU_MEMORY` set to a number of megabytes: each texture a library makes of at
+/// least that much is said on standard error, for finding what fills a card.
+fn said_if_large(texture: &wgpu::Texture) {
+    static LEAST: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    let least = LEAST.get_or_init(|| {
+        std::env::var("BROOD_GUI_GPU_MEMORY")
+            .ok()
+            .and_then(|megabytes| megabytes.parse::<u64>().ok())
+    });
+    let bytes = texture_bytes(texture);
+    if least.is_some_and(|least| bytes >= least << 20) {
+        let size = texture.size();
+        eprintln!(
+            "[gui-gpu] texture {} MB: {} × {} × {}, {} level(s), {} sample(s), {:?}",
+            bytes >> 20,
+            size.width,
+            size.height,
+            size.depth_or_array_layers,
+            texture.mip_level_count(),
+            texture.sample_count(),
+            texture.format()
+        );
+    }
 }
