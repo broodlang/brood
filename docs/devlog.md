@@ -5780,3 +5780,7 @@ time as its peer's silence.
 
 **2026-12-30 — Long numbers read in less than the square of their length (KI-483).** 2 million digits: 7.6 s before, 0.3 s now. One such number in a request held
 a worker all that time. `decimal/of` refuses `1_000`, as every other reader of numbers does.
+
+**2026-12-30 — A diff costs what changed, not the square of the text.** `diff/lines` filled a table of every old line by every new one, also for two equal texts: 11 s
+at 8000 lines. It now reads the kernel's line diff (ADR-468), and `diff/seq` keeps what is equal at both ends before it builds its table: 5 ms each. As many items are
+kept as before; among repeated items a change may be shown at another of the equal places. Found by timing the everyday functions at n, 2n and 4n.

@@ -44,7 +44,53 @@
       (assert= 1 (get (diff/summary ops) :inserts))))
   (test "empty strings"
     (let (ops (diff/lines "" ""))
-      (assert= 1 (get (diff/summary ops) :keeps)))))
+      (assert= 1 (get (diff/summary ops) :keeps))))
+  (test "a final newline is a line of its own, empty"
+    (assert= '([:keep "a"] [:insert ""]) (diff/lines "a" "a\n"))
+    (assert= '([:keep "a"] [:delete ""]) (diff/lines "a\n" "a"))
+    (assert= '([:delete ""] [:insert "a"]) (diff/lines "" "a"))
+    (assert= '([:keep "a\r"] [:keep ""]) (diff/lines "a\r\n" "a\r\n"))))
+
+(defn- random-items (seed n kinds)
+  (into [] (map (first (seq/shuffle seed (range n))) (fn (i) (math/rem i kinds)))))
+
+(defn- longest-common (a b)
+  "The length of the longest common subsequence, by its definition: the reference the diffs are held to."
+  (cond
+    (or (empty? a) (empty? b)) 0
+    (= (first a) (first b)) (inc (longest-common (rest a) (rest b)))
+    else (math/max (longest-common (rest a) b) (longest-common a (rest b)))))
+
+(defn- rows (n changed)
+  (string/join (map (range n) (fn (i) (if (= i changed) "changed" (str "line " i)))) "\n"))
+
+(defn- work-of (thunk)
+  "The reductions `thunk` takes in a process of its own."
+  (let (home (self)
+        worker (spawn (do (thunk) (send home [:work (self) (:reductions (proc/info (self)))]))))
+    (receive ([:work ^worker reductions] reductions))))
+
+(describe "a diff of two sequences"
+  (test "rebuilds the second and keeps as much as can be kept"
+    (each (range 60)
+      (fn (seed)
+        (let (a (random-items seed (math/rem seed 7) 3)
+              b (random-items (+ seed 100) (math/rem (math/quot seed 7) 8) 3)
+              text (fn (items) (string/join (map items str) "\n"))
+              ops (diff/seq a b)
+              row-ops (diff/lines (text a) (text b)))
+          (assert= b (into [] (diff/patch a ops)))
+          (assert= (longest-common a b) (get (diff/summary ops) :keeps))
+          (assert= (string/split (text b) "\n") (diff/patch nil row-ops))
+          (assert= (string/split (text a) "\n")
+            (map (seq/reject row-ops (fn ([op _]) (= op :insert))) second))))))
+  (test "one change costs the length of the two, not its square"
+    ;; The table of 2000 by 2000 is 4 million steps.
+    (let (items (into [] (range 2000))
+          before (rows 2000 -1)
+          after (rows 2000 1000))
+      (is (< (work-of (fn () (diff/seq items (assoc items 1000 :changed)))) 100000))
+      (is (< (work-of (fn () (diff/lines before after))) 100000)))))
 
 (describe "summary"
   (test "counts all op types"
