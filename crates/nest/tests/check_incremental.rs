@@ -709,3 +709,92 @@ fn a_sig_another_module_declares_goes_with_its_declarer() {
         "no sig applies once decl declares none:\n{out}"
     );
 }
+
+/// A file outside the source tree that uses a module beside it, which is found only through the
+/// directory `nest` is started in (KI-494). `check` runs there, or at the root.
+fn gen_neighbours(tag: &str) -> PathBuf {
+    let dir = scratch(tag);
+    gen_project(&dir, 2);
+    std::fs::create_dir_all(dir.join("tools")).unwrap();
+    write(
+        &dir,
+        "tools/near.blsp",
+        "(defmodule near)\n\n(defn near-one () 1)\n",
+    );
+    write(
+        &dir,
+        "tools/uses.blsp",
+        "(defmodule uses (:use near))\n\n(defn go () (near-one))\n",
+    );
+    dir
+}
+
+/// The verdict of `tools/uses.blsp` from `from`. Every run shares the project's one cache.
+fn check_uses(dir: &Path, from: &str) -> String {
+    let cache = dir.join(".cache");
+    let env = [("XDG_CACHE_HOME", cache.to_str().unwrap())];
+    let file = dir.join("tools/uses.blsp");
+    nest_check_with(&dir.join(from), &[file.to_str().unwrap()], &env).1
+}
+
+const NEAR_ONE_UNBOUND: &str = "unbound symbol: near-one";
+
+#[test]
+fn a_verdict_from_one_directory_is_not_replayed_in_another() {
+    let dir = gen_neighbours("elsewhere");
+    for from in ["tools", ".", "tools", "."] {
+        let printed = check_uses(&dir, from);
+        assert_eq!(
+            printed.contains(NEAR_ONE_UNBOUND),
+            from == ".",
+            "from `{from}`, where the module is {}found:\n{printed}",
+            if from == "." { "not " } else { "" }
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_edit_to_a_module_outside_the_project_is_seen() {
+    let dir = gen_neighbours("neighbour-edit");
+    assert!(!check_uses(&dir, "tools").contains(NEAR_ONE_UNBOUND));
+    write(
+        &dir,
+        "tools/near.blsp",
+        "(defmodule near)\n\n(defn near-two () 1)\n",
+    );
+    let printed = check_uses(&dir, "tools");
+    assert!(
+        printed.contains(NEAR_ONE_UNBOUND),
+        "the function was renamed away:\n{printed}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// …and a listed file that uses only the project's and bundled modules is kept, as is a file that
+/// requires a module by a name it computes.
+#[test]
+fn a_listed_file_that_uses_nothing_outside_is_still_replayed() {
+    let dir = gen_neighbours("inside");
+    write(
+        &dir,
+        "tools/uses.blsp",
+        "(defmodule uses (:use seq :only [find]))\n\n(defn go () (find [1] int?))\n",
+    );
+    write(
+        &dir,
+        "src/computes.blsp",
+        "(defmodule computes)\n\n(defn load-it (chosen) (require-one chosen))\n",
+    );
+    check_uses(&dir, "tools");
+    // the second run stamps what the first built the image for; the third has it all
+    check_uses(&dir, "tools");
+    let third = check_uses(&dir, "tools");
+    assert!(replayed(&third), "the listed file:\n{third}");
+    // the whole project, whose `computes` reads as requiring a module called `chosen`
+    nest_check(&dir);
+    nest_check(&dir);
+    let (_, third) = nest_check(&dir);
+    assert!(replayed(&third), "the project:\n{third}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

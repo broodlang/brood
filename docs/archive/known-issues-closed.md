@@ -16,6 +16,16 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-494 — `nest check` answered from another directory's verdict ✅ fixed 2026-12-30
+
+A module is looked for in the project, its dependencies, the binary and the directory `nest` was started in. The per-file verdicts (ADR-119)
+and the recorded run (ADR-382) know nothing of the last. A file outside the source tree that uses a module beside it, checked once from that
+directory, read clean from the root as well, where the module is not found; and renaming a function of that module changed nothing. CI, which
+has no cache, went red on the fuzz generators where the same check had passed here. A file that uses such a module now has no kept verdict,
+and a run with one is not recorded. Other projects keep all of theirs: 0 of bedit's 529 files and 0 of Brood's 417 are affected.
+`nest run`'s pre-flight compares a file's text alone, by design (it is advisory), and still can. Guards: the last three tests of
+`check_incremental.rs`, each red with its half of the rule broken.
+
 ## KI-493 — A type was written in a form no `sig` can read ✅ fixed 2026-12-30
 
 `reflect/expr-type`, hover and a suggested declaration write a type so that it can be pasted into a `sig`. A term of several members of which

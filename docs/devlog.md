@@ -5840,3 +5840,6 @@ where it showed the display form.
 **2026-12-30 — what a hint for a foreign name quotes is checked.** The hint for `some?` gave `any?` its arguments the old way round, and others
 named `even?`, `disj`, `filter`, `seq/lremove` and `require`. A test reads every quoted piece of code with the checker. The type fuzzer called
 three renamed functions as well, which tested nothing; it now asks the checker about its templates before it writes a program.
+
+**2026-12-30 — KI-494: `nest check` keeps no verdict that rests on a module outside the project.** One found through the current directory was
+replayed in every other, and edits to it were missed.

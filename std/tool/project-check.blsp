@@ -107,6 +107,49 @@ module included), built from the whole `files` universe — the KI-17 reachabili
           ;; every launch re-checks every file.
           (%map-assoc acc f (vec (sort with-own))))))))
 
+;; The files among `files` whose verdict rests on a module that is neither the project's, a
+;; dependency's nor bundled: one found through the directory `nest` was started in, or not found.
+;; Nothing the cache compares says where that was, or that such a file has changed, so a verdict
+;; from one directory was replayed in another, and an edit to the module was never seen (KI-494).
+;; Usually there is no such module, and then no closure is read.
+(defn- project-files-reaching-outside (files root closures)
+  (let (project-files (into #{} (all-files root))
+        universe (project-module-infos (append (seq project-files) files))
+        ours (into #{} (seq/keep (vals universe) (fn (info) (%map-get info :module nil))))
+        ;; (a `.` is the directory `nest` was started in)
+        placed (seq/reject *load-path* (fn (dir) (= dir ".")))
+        settled? (fn (name)
+                   (or (contains? ours name)
+                     (%builtin-module? name)
+                     (contains? *package-modules-of* (first (string/split name "/")))
+                     (%require-find (str name ".blsp") placed)))
+        ;; A name is counted where a file for it is there: one before a `/` need not be a module's
+        ;; (`seq/lmap` is the prelude's), and a required one may be a variable (`(require-one chosen)`), or
+        ;; made as the file runs. A project's own file whose required module is missing does not load, and has
+        ;; no verdict; a file listed from elsewhere is only read, so there a missing one counts.
+        outside (fold (%map-pairs universe)
+                  #{}
+                  (fn (found entry)
+                    (let ([file info] entry
+                          requires (%map-get info :requires [])
+                          listed? (not (contains? project-files file))
+                          named (seq/reject (append requires (%map-get info :refs [])) settled?))
+                      (into found
+                        (seq/filter named
+                          (fn (name)
+                            (or (%require-find (str name ".blsp") *load-path*)
+                              (and listed? (includes? requires name))))))))))
+    (if (empty? outside)
+      #{}
+      (into #{}
+        (seq/filter files
+          (fn (file)
+            (let (info (%map-get universe file {}))
+              (any? (append (%map-get closures file [])
+                      (%map-get info :requires [])
+                      (%map-get info :refs []))
+                (fn (name) (contains? outside name))))))))))
+
 ;; Pair each file with its closure (from the map) — the `[file closure]` element the
 ;; parallel check ops carry, so the closure rides along as DATA to each worker (never a
 ;; shipped closure value; see `project-pfold-run`).
@@ -530,10 +573,14 @@ module included), built from the whole `files` universe — the KI-17 reachabili
         ;; cache too. The fingerprints are asked for in ONE batch, for the files whose mtime
         ;; and closure already match: the files of a project observe mostly the same globals,
         ;; and the batch renders each one's fact once rather than once per file.
+        ;; (`nest run`'s pre-flight reads no header it need not, and compares text alone anyway)
+        unkept (if strict? (project-files-reaching-outside files root closures) #{})
+        _ (project-check-trace (str "outside (" (count unkept) " not kept)") t1)
         candidates (seq/filter files
                      (fn (p)
                        (let (c (%map-get cache p nil))
                          (and c
+                           (not (contains? unkept p))
                            (= (nth c 0) (file/mtime p))
                            (or (not strict?) (= (nth c 4 nil) (%map-get closures p nil)))))))
         t-split (os/now-ns)
@@ -633,10 +680,14 @@ module included), built from the whole `files` universe — the KI-17 reachabili
       (let (t4 (os/now-ns))
         (project-write-cache root
           manifest
-          (fold entries cache (fn (m key-value) (let ([p e] key-value) (%map-assoc m p e)))))
+          (fold entries
+            cache
+            (fn (m key-value)
+              (let ([p e] key-value) (if (contains? unkept p) m (%map-assoc m p e))))))
         (project-check-trace "write-cache" t4)))
-    ;; a vector, so "no warnings" (`[]`) stays distinct from the fresh path's "no lines" (nil)
-    [n (vec lines)]))
+    ;; a vector, so "no warnings" (`[]`) stays distinct from "no lines" (nil), which is not
+    ;; recorded: the fresh path's, and a run with a verdict that is not kept
+    [n (if (empty? unkept) (vec lines) nil)]))
 
 ;; Print every file's warnings (reused + fresh) and tally them — in FILE order, so a replayed
 ;; run (ADR-382) prints what this one printed.
@@ -977,7 +1028,8 @@ Returns nil when there is nothing to report.
 ; v2: check-result entries gained a 5th field, the KI-17 require-closure (ADR-189).
 ; v5: an entry's warnings are `{:category :text …}` maps, no longer GNU strings (ADR-698).
 ;; v6: an entry's dep-keys are one string, no longer a map of lists (ADR-977).
-(def *check-cache-version* "v7")
+; v8: a file that uses a module outside the project has no entry (KI-494).
+(def *check-cache-version* "v8")
 ;; The stamp every manifest carries: the binary, the manifest format, and the values of
 ;; the flags that change what a walk does (`%check-walk-flags`, the list `brood file`'s
 ;; pre-flight cache keys on too, ADR-371) — a verdict taken under `BROOD_NO_IMAGE_SIGS=1`
