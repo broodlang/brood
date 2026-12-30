@@ -5787,3 +5787,6 @@ kept as before; among repeated items a change may be shown at another of the equ
 
 **2026-12-30 — A kept-alive connection holds every response to the size limit (KI-484).** A body with no length was read without one, and each piece copied all before
 it: 60 MB took 13.4 s, now 65 ms, and an endless one is a `failure` at `http/*max-response-bytes*`. Trailers stop at `http/*max-head-bytes*`.
+
+**2026-12-30 — A request that may have been acted on is not sent again (KI-485).** `http/request-on` repeated any request that failed on a reused socket, a POST too. It
+is sent again only when none of it was written; else it is a `failure`, and repeating it is the caller's to decide.

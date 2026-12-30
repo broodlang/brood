@@ -2,7 +2,7 @@
 ;; `http/request-on`, `http/read-response`, and `tls/connect` with ALPN — against a server
 ;; written here, so what goes over the wire is exactly what each test says.
 
-(defmodule http-keepalive-test (:use test))
+(defmodule http-keepalive-test (:use test) (:use-internals http))
 
 ;; ---- a small HTTP/1.1 server --------------------------------------------------
 ;; Answers by path, keeps each connection open for the next request (unless told
@@ -16,22 +16,27 @@
     "/empty" "HTTP/1.1 204 No Content\r\n\r\n"
     (str "HTTP/1.1 200 OK\r\nContent-Length: " (count path) "\r\n\r\n" path)))
 
-(defn- serve-conn (sock seed)
+(defn- serve-conn (sock seed counter)
   (let (head (tcp/read-until sock "\r\n\r\n" {:seed seed :timeout-ms 5000}))
     (when (not (keyword? (first head)))
       (let (line (first (string/split (string/bytes-> (first head)) "\r\n"))
             path (or (nth (string/split line " ") 1) "/"))
-        (tcp/send sock (answer path))
-        (if (= path "/close")
-          (tcp/close sock)
-          (serve-conn sock (second head)))))))
+        (cond
+          ;; close without a word, or in the middle of the answer
+          (or (= path "/drop") (and (= path "/drop-first") (= 1 (accepted counter))))
+            (tcp/close sock)
+          (= path "/half") (do (tcp/send sock "HTTP/1.1 200") (tcp/close sock))
+          else
+            (do
+              (tcp/send sock (answer path))
+              (if (= path "/close") (tcp/close sock) (serve-conn sock (second head) counter))))))))
 
 (defn- accept-loop (listener counter)
   (receive
     ([:tcp-accept ^listener client]
       (let (handler (spawn (fn ()
                              (receive
-                               ([:go s] (do (tcp/set-binary s true) (serve-conn s #b"")))))))
+                               ([:go s] (do (tcp/set-binary s true) (serve-conn s #b"" counter)))))))
         ;; Counted before the handler can answer, or the client can
         ;; ask for the count ahead of this send (KI-373).
         (send counter :accepted)
@@ -97,6 +102,36 @@
           resp (http/request-on (http/connection (str "http://127.0.0.1:" port)) "GET" "/"))
       (is (failure? resp))
       (is (string? (error-message resp))))))
+
+;; What a second request on a kept socket comes back as, and how many connections it took: two
+;; when it was sent again.
+(defn- second-request (method path)
+  (let ([port counter] (start-server)
+        conn (http/connection (str "http://127.0.0.1:" port)))
+    (assert= "/first" (body (http/request-on conn "GET" "/first")))
+    (let (response (http/request-on conn method path {:body (if (= method "POST") "pay" "")}))
+      [(if (failure? response) :failed (body response)) (accepted counter)])))
+
+(describe "a request on a socket the server drops"
+  (test "one that may have been acted on is not sent again"
+    (assert= [:failed 1] (second-request "POST" "/drop"))
+    (assert= [:failed 1] (second-request "DELETE" "/drop-first")))
+  (test "nor is one that only asks"
+    (assert= [:failed 1] (second-request "GET" "/drop-first")))
+  (test "none is once the answer has begun"
+    (assert= [:failed 1] (second-request "GET" "/half")))
+  (test "one is when none of it was sent"
+    (let ([port counter] (start-server)
+          gone (tcp/connect "127.0.0.1" port)
+          _ (tcp/close gone)
+          outcome (http/http-attempt (http/parse-url (str "http://127.0.0.1:" port))
+                    {}
+                    gone
+                    "POST"
+                    "/pay"
+                    {}))
+      (assert= "/pay" (body (:response (:result outcome))))
+      (assert= 2 (accepted counter)))))
 
 ;; A server that writes `head`, then `piece` over and over (`times` of them, or until the
 ;; client hangs up when `times` is nil), then closes.

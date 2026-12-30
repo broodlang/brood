@@ -5,6 +5,19 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-485 — A request that may have been acted on was sent again ✅ fixed 2026-12-30
+
+**Symptom.** `(http/request-on conn "POST" …)` on a connection used before: when the server took the request and closed, answered in part, or did not
+answer in time, the request went out again on a new socket, and an order or a payment could be made twice. Not reported from a program.
+
+**Cause.** ADR-451 tried any request that failed on a reused socket once more, meaning the one the server had closed while it was idle.
+
+**Fix.** At the owner's word, a request is sent again only when nothing of it was written; anything else is a `failure`, whatever the method. Nothing was
+written when `tcp/send` raises, which it does for a socket already gone; bytes it queued count as written, as nothing says how many went out. Go's
+`net/http` also repeats a GET the server dropped unanswered; Brood leaves that to the caller.
+
+**Guard.** "a request on a socket the server drops" in `tests/http_keepalive_test.blsp`, by the number of connections the server saw.
+
 ## KI-484 — A connection read an endless response into memory ✅ fixed 2026-12-30
 
 **Symptom.** `http/request-on` against a server that names no length and does not close: the caller gave up after 90 s, the connection's process read

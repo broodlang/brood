@@ -1022,7 +1022,8 @@ nothing but its close.
     (if (= (/get u :port) default) (/get u :host) (str (/get u :host) ":" (/get u :port)))))
 
 (defn- http-exchange (sock u method target ropts)
-  ;; send one request on `sock` and read its response: the `read-response` map or a failure
+  ;; send one request on `sock` and read its response: the `read-response` map or a failure,
+  ;; whose `:request` field is `:unsent` when no byte of the request can have gone out
   (let (body (bytes/append (or (/get ropts :body) ""))
         target-u (parse-url (str "http://h"
                               (if (string/starts-with? target "/") target (str "/" target))))
@@ -1030,18 +1031,28 @@ nothing but its close.
                   (if (= (count body) 0) {} {"Content-Length" (str (count body))})
                   (or (/get ropts :headers) {}))
         head (request-head method target-u headers "HTTP/1.1"))
-    (try
-      (do
-        (tcp/send sock [head body])
-        (read-response sock #b"" method))
-      (catch e (failure (str "http: " (error-message e)))))))
+    ;; `tcp/send` raises only for a socket already gone, before it queues anything. Bytes it
+    ;; did queue count as sent: nothing says how many of them the server got.
+    (let (unsent (try
+                   (tcp/send sock [head body])
+                   (catch e (failure/with {:request :unsent} "http: " (error-message e)))))
+      (if (failure? unsent)
+        unsent
+        (try
+          (read-response sock #b"" method)
+          (catch e (failure "http: " (error-message e))))))))
+
+(defn- http-unsent-failure? (result)
+  ;; Whether a request failed before any of it was written: the only one safe to send again,
+  ;; as the server may have acted on any other (KI-485).
+  (and (failure? result) (= :unsent (:request (fields result)))))
 
 (defn- http-open-or-fail (u opts)
   (try (http-open u opts) (catch e (failure (error-message e)))))
 
 (defn- http-attempt (u opts sock method target ropts)
-  ;; one request: on `sock` when the connection has one (once more on a fresh socket if the
-  ;; server had closed it while idle), else on a new one — `{:sock :result}`, `:sock` the
+  ;; one request: on `sock` when the connection has one (once more on a fresh socket when
+  ;; nothing of it was written), else on a new one — `{:sock :result}`, `:sock` the
   ;; socket to keep using (nil after a failure, which closes it) and `:result` the
   ;; `read-response` map or a failure
   (let (fresh? (nil? sock)
@@ -1051,7 +1062,7 @@ nothing but its close.
                     (http-exchange first-sock u method target ropts)))
     (cond
       (failure? first-sock) {:sock nil :result first-sock}
-      (and (failure? first-try) (not fresh?))
+      (and (http-unsent-failure? first-try) (not fresh?))
         (do
           (tcp/close first-sock)
           (let (again (http-open-or-fail u opts))
@@ -1074,7 +1085,8 @@ nothing but its close.
         (http-connection-loop u opts (:sock outcome) owner-ref)))
     ;; idle: the server closed (or wrote out of turn) — drop the socket, open anew next time
     ([:tcp-closed ^sock] (http-connection-loop u opts nil owner-ref))
-    ([:tcp ^sock _] (do (tcp/close sock) (http-connection-loop u opts nil owner-ref)))
+    ([:tcp ^sock _]
+      (do (when (tcp/socket? sock) (tcp/close sock)) (http-connection-loop u opts nil owner-ref)))
     ([:http-close from ref]
       (do (when (tcp/socket? sock) (tcp/close sock)) (send from [:http-closed ref])))
     ([:down ^owner-ref _ _] (when (tcp/socket? sock) (tcp/close sock)))))
@@ -1099,6 +1111,10 @@ process that made it does.
 response map `{:status :headers :body}` (`:body` bytes); a transport failure is a `failure`,
 as for `request`. `opts`: `:headers` (merged over Host, User-Agent and
 `Connection: keep-alive`) and `:body`.
+
+A server may close an idle connection just as a request goes out. The request is sent on a new
+one only when none of it had been written. Otherwise it comes back as a failure, whatever its
+method: the server may have acted on it, so whether to repeat it is the caller's to decide.
 
     (http/request-on conn \"POST\" \"/v1/items\" {:body \"{}\" :headers {\"Content-Type\" \"application/json\"}})
     ;=> the response map"
