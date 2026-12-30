@@ -438,7 +438,8 @@ impl Heap {
 
     /// Forget every computed-head call this process memoised, so a test can ask whether a
     /// run made one (ADR-966's guard: a tail call made in place makes none).
-    #[cfg(all(test, feature = "jit"))]
+    // (`debug_assertions` as well: the tests that ask are built only then, `jit_runtime/link.rs`)
+    #[cfg(all(test, feature = "jit", debug_assertions))]
     pub(crate) fn computed_calls_forget(&self) {
         self.vm_cache.calls.set(None);
     }
