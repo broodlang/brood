@@ -16,6 +16,32 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-489 — A module that raised while loading left no package behind ✅ fixed 2026-12-30
+
+**Symptom.** In a named project, a module of a release bundle (or a std module loaded from its source) that raises as it loads, with the error caught: the
+modules the process loads after that are not rooted under the project (ADR-070), so their names are not where the rest of the program looks.
+
+**Cause.** `%require-force-in` cleared or changed the package for such a load and put it back after, on the way out that returns. The same few lines stood in
+four places, and two of them were written with the raise in mind.
+
+**Fix.** `%in-package` does it for all of them, by `finally`.
+
+**Guard.** `crates/lisp/tests/bundle_module_failure.rs`.
+
+## KI-488 — A long fraction was reduced a bit at a time ✅ fixed 2026-12-30
+
+**Symptom.** `(string/->number text)` for a fraction of two random numbers of 80 000 digits took 2.1 s, in one native call that nothing can interrupt; four
+times that for twice the digits. The text may come from a request. Any sum, product or quotient of fractions that long took as much.
+
+**Cause.** KI-483 made reading digits fast and left fractions to `num_rational`. It keeps them in lowest terms by `num_bigint`'s divisor, which halves and
+subtracts the whole number for each bit. `string/->number` did it twice, once to see what the text was.
+
+**Fix.** `core/ratio.rs` finds the divisor by Lehmer's method, some 60 bits at a step, and all arithmetic on fractions goes through it. The same fraction:
+94 ms; two numbers of a million digits: 10 s, still the square of the length, with a much smaller factor. Fractions of ordinary size gained as much as
+long ones: a loop of small sums and products runs a third of the instructions. `string/->number` takes a `+` in front, as the reader does.
+
+**Guard.** `core/ratio.rs`'s tests: against Euclid's algorithm and the library's arithmetic on random numbers, on Fibonacci numbers, and the time.
+
 ## KI-487 — A function kept a number that was no longer its own ✅ fixed 2026-12-30
 
 **Symptom.** None seen: a program written to show it did not. What could happen is a function that runs another function's native code, or another process that

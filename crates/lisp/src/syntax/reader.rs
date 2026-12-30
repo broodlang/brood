@@ -775,11 +775,11 @@ impl<'a> Parser<'a> {
                 format!("malformed float literal: {}", token),
             )),
             // A ratio literal `num/den` (`1/2`, `-3/4`). `classify` validated the
-            // shape; `BigRational`'s parse reduces it, and `alloc_ratio` demotes a
+            // shape; it is reduced as it is read, and `alloc_ratio` demotes a
             // denominator of 1 to an `Int` (so `4/2` reads as `2`).
-            AtomKind::Ratio => match token.parse::<num_rational::BigRational>() {
-                Ok(n) => Ok(self.heap.alloc_ratio(n)),
-                Err(_) => Err(self.err_at(
+            AtomKind::Ratio => match digits::ratio(token) {
+                Some(n) => Ok(self.heap.alloc_ratio(n)),
+                None => Err(self.err_at(
                     self.s.pos_at(token_start),
                     format!("malformed ratio literal: {}", token),
                 )),

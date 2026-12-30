@@ -129,7 +129,7 @@ fn bigdecimal_to_ratio(d: &bigdecimal::BigDecimal) -> Option<num_rational::BigRa
     let mag = u32::try_from(scale.checked_abs().unwrap_or(i64::MAX)).ok()?;
     let pow = BigInt::from(10).pow(mag);
     Some(if scale >= 0 {
-        num_rational::BigRational::new(mantissa, pow)
+        crate::core::ratio::reduced(mantissa, pow)
     } else {
         num_rational::BigRational::from_integer(mantissa * pow)
     })

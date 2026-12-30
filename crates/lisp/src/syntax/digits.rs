@@ -8,6 +8,7 @@
 
 use bigdecimal::BigDecimal;
 use num_bigint::{BigInt, BigUint, Sign};
+use num_rational::BigRational;
 
 /// Up to this many digits the library's own reading is the faster one.
 const SHORT: usize = 2048;
@@ -71,6 +72,29 @@ pub(crate) fn decimal(text: &str) -> Option<BigDecimal> {
         return None;
     }
     long_decimal(text).or_else(|| text.parse().ok())
+}
+
+/// `text` cut at its `/`, when it spells a fraction: an integer over digits that are not all
+/// zero, as the reader has it.
+fn ratio_parts(text: &str) -> Option<(&str, &str)> {
+    let (numerator, denominator) = text.split_once('/')?;
+    let over_zero = denominator.bytes().all(|digit| digit == b'0');
+    (is_integer(numerator, 10) && all_digits(denominator, 10) && !over_zero)
+        .then_some((numerator, denominator))
+}
+
+/// Whether [`ratio`] reads `text`, asked without reading it.
+pub(crate) fn is_ratio(text: &str) -> bool {
+    ratio_parts(text).is_some()
+}
+
+/// The fraction `text` spells (`-3/4`), in lowest terms, or `None` when it is not one.
+pub(crate) fn ratio(text: &str) -> Option<BigRational> {
+    let (numerator, denominator) = ratio_parts(text)?;
+    Some(crate::core::ratio::reduced(
+        integer(numerator, 10)?,
+        integer(denominator, 10)?,
+    ))
 }
 
 /// [`decimal`] for a text with more digits than the library should be handed; `None` for any
@@ -145,6 +169,29 @@ mod tests {
         }
         assert_eq!(integer("12", 2), None);
         assert_eq!(decimal("1_000.5"), None);
+    }
+
+    #[test]
+    fn a_ratio_reads_in_lowest_terms() {
+        for (text, spelled) in [
+            ("1/2", "1/2"),
+            ("+6/4", "3/2"),
+            ("-6/4", "-3/2"),
+            ("0/7", "0"),
+            ("8/2", "4"),
+        ] {
+            assert_eq!(
+                ratio(text).map(|read| read.to_string()).as_deref(),
+                Some(spelled)
+            );
+        }
+        for text in [
+            "1/0", "1/00", "1/-2", "1/+2", "/2", "1/", "1", "1/2/3", "1.5/2", "1_0/2",
+        ] {
+            assert_eq!(ratio(text), None, "{text:?}");
+        }
+        let long = digits(3 * SHORT, 10);
+        assert_eq!(ratio(&format!("{long}0/{long}")), "10".parse().ok());
     }
 
     #[test]

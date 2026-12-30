@@ -5808,3 +5808,9 @@ only limit was on the time between two pieces. `http/*head-timeout-ms*` (60 s) i
 right, so a running function the collector passed by adopts nothing and publishes nothing. No arm grew for it.
 
 **2026-12-30 — `nest deploy` says which files were saved after the check.** The arguments of its `string/join` were the wrong way round, and it answered with an error about types.
+
+**2026-12-30 — KI-488: fractions are reduced by Lehmer's method.** 80 000 digits over 80 000: 2.1 s to 94 ms; small fractions run a third of the instructions. `(string/->number "+1/2")`
+is `1/2`, as the reader has it.
+
+**2026-12-30 — KI-489, and where a module is looked for is said once.** `%in-package` is the one way into a package's load, back out of it on a raise too. `%module-findable?`, which the
+checker asks, now looks where `require` does for a dependency's module in a folder (`%unregistered-module-file`).

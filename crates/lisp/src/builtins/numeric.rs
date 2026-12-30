@@ -430,7 +430,7 @@ fn to_bigrational(
         }
         let pow = BigInt::from(10).pow(u32::try_from(mag).map_err(|_| dec_scale_err(who, scale))?);
         return Ok(if scale >= 0 {
-            num_rational::BigRational::new(m, pow)
+            crate::core::ratio::reduced(m, pow)
         } else {
             num_rational::BigRational::from_integer(m * pow)
         });
@@ -681,7 +681,7 @@ pub(super) fn prim_add(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
         |a, b| a + b,
         // ideal exponent of a sum: the finer of the two scales (never overflows)
         |sa, sb| Some(sa.max(sb)),
-        |a, b| a + b,
+        crate::core::ratio::add,
         |a, b| a + b,
     )
 }
@@ -694,7 +694,7 @@ pub(super) fn prim_sub(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
         |a, b| a - b,
         |a, b| a - b,
         |sa, sb| Some(sa.max(sb)),
-        |a, b| a - b,
+        crate::core::ratio::subtract,
         |a, b| a - b,
     )
 }
@@ -708,7 +708,7 @@ pub(super) fn prim_mul(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
         |a, b| a * b,
         // ideal exponent of a product: the scales add (checked — this one can overflow)
         |sa, sb| sa.checked_add(sb),
-        |a, b| a * b,
+        crate::core::ratio::multiply,
         |a, b| a * b,
     )
 }
@@ -735,7 +735,7 @@ pub(super) fn prim_div(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult 
             return Err(div_by_zero());
         }
         let x = to_bigrational(heap, "/", a)?;
-        return Ok(heap.alloc_ratio(x / y));
+        return Ok(heap.alloc_ratio(crate::core::ratio::divide(x, y)));
     }
     // ---- Exact decimal division (a decimal operand, no ratio; both exact) ----
     if (is_decimal(a) || is_decimal(b))
@@ -1428,29 +1428,11 @@ pub(crate) fn classify_numeric_text(s: &str, radix: Option<u32>) -> NumericText 
         NumericText::Big
     } else if s.parse::<f64>().is_ok() {
         NumericText::Float
-    } else if parse_ratio_text(s).is_some() {
+    } else if digits::is_ratio(s) {
         NumericText::Ratio
     } else {
         NumericText::NotANumber
     }
-}
-
-/// `num/den` as the reader reads a ratio literal: an optional `-` on the numerator, digits,
-/// `/`, and a nonzero unsigned denominator. Anything else is not a ratio here.
-fn parse_ratio_text(text: &str) -> Option<num_rational::BigRational> {
-    let (numerator, denominator) = text.split_once('/')?;
-    let magnitude = numerator.strip_prefix('-').unwrap_or(numerator);
-    let all_digits =
-        |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
-    if !all_digits(magnitude) || !all_digits(denominator) {
-        return None;
-    }
-    let numerator = digits::integer(numerator, 10)?;
-    let denominator = digits::integer(denominator, 10)?;
-    if denominator == num_bigint::BigInt::from(0) {
-        return None;
-    }
-    Some(num_rational::BigRational::new(numerator, denominator))
 }
 
 pub(super) fn string_to_number(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
@@ -1486,7 +1468,7 @@ pub(super) fn string_to_number(args: &[Value], _: EnvId, heap: &mut Heap) -> Lis
         // signed integer over a positive one. Without it `(string/->number (str 1/2))` was a
         // failure, though this is documented as the inverse of `str`.
         NumericText::Ratio => {
-            if let Some(ratio) = parse_ratio_text(&s) {
+            if let Some(ratio) = digits::ratio(&s) {
                 return Ok(heap.alloc_ratio(ratio));
             }
             return Ok(heap.alloc_failure(&format!("string/->number: not a number: {s:?}")));

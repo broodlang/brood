@@ -1709,9 +1709,9 @@ fn from_message_inner(heap: &mut Heap, m: &Message, depth: u32) -> Value {
             // wire frame; fall back to 0 rather than panic the receiver.
             None => Value::int(0),
         },
-        Message::Ratio(s) => match s.parse::<num_rational::BigRational>() {
-            Ok(n) => heap.alloc_ratio(n),
-            Err(_) => Value::int(0),
+        Message::Ratio(s) => match crate::syntax::digits::ratio(s) {
+            Some(n) => heap.alloc_ratio(n),
+            None => Value::int(0),
         },
         Message::Float(f) => Value::float(*f),
         Message::Sym(s) => Value::symbol(*s),
@@ -2418,8 +2418,8 @@ mod ratio_decode_tests {
 
     /// A ratio off the wire is the PEER's spelling — a forged or careless one may be
     /// unreduced. Decoding must land on the canonical value: `4/2` is the integer 2 (a
-    /// `Value::Ratio` is never integer-valued), `-3/-6` is `1/2`, and a zero denominator
-    /// does not panic the receiver.
+    /// `Value::Ratio` is never integer-valued), `-3/6` is `-1/2`, and what is no fraction of
+    /// Brood's, as one over zero, does not panic the receiver.
     #[test]
     fn an_unreduced_wire_ratio_decodes_canonically() {
         let mut heap = Heap::new();
@@ -2428,14 +2428,16 @@ mod ratio_decode_tests {
             matches!(whole, Value::Int(2)),
             "\"4/2\" must decode to the integer 2"
         );
-        let half = from_message(&mut heap, &Message::Ratio("-3/-6".to_string()));
+        let half = from_message(&mut heap, &Message::Ratio("-3/6".to_string()));
         match half {
-            Value::Ratio(id) => assert_eq!(heap.ratio(id).to_string(), "1/2"),
-            _ => panic!("\"-3/-6\" must decode to the ratio 1/2"),
+            Value::Ratio(id) => assert_eq!(heap.ratio(id).to_string(), "-1/2"),
+            _ => panic!("\"-3/6\" must decode to the ratio -1/2"),
         }
         // Malformed: the documented fallback, not a panic.
-        let zero_denominator = from_message(&mut heap, &Message::Ratio("1/0".to_string()));
-        assert!(matches!(zero_denominator, Value::Int(0)));
+        for text in ["1/0", "-3/-6", "1", ""] {
+            let malformed = from_message(&mut heap, &Message::Ratio(text.to_string()));
+            assert!(matches!(malformed, Value::Int(0)), "{text:?}");
+        }
     }
 }
 

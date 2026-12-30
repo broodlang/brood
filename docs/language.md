@@ -4022,7 +4022,7 @@ string:
 
 ```clojure
 (failure? (string/->number "  7 "))   ;=> true   ; trim first
-(failure? (string/->number "1/2"))    ;=> true   ; a ratio literal is not a parse
+(failure? (string/->number "1/0"))    ;=> true   ; "1/2" is the ratio
 (failure? (string/->number ""))       ;=> true
 ```
 

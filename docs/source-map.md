@@ -76,6 +76,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
   - `core/heap.rs` — The per-process data heap, plus the two shared regions: the immutable **prelude** and a runtime's mutable, shared **code** region.
   - `core/keywords.rs` — The canonical spellings of Brood's special forms and core macros — one `const` per keyword, so the spelling lives in exactly one place.
   - `core/map_champ.rs` — CHAMP — *Compressed Hash-Array Mapped Prefix-tree* — backing for `Value::Map` (ADR-040): a 16-way branching, path-copying, structurally-immutable trie.
+  - `core/ratio.rs` — Exact fractions in less time: the greatest common divisor that keeps them reduced, and the arithmetic over it.
   - `core/registries.rs` — The names of the Brood globals the kernel reads — one `const` per name, so the spelling lives in exactly one place on the Rust side.
   - `core/sync.rs` — Lock helpers that recover from poisoning rather than propagating the panic.
   - `core/table.rs` — In-memory shared mutable table (ADR-107).
