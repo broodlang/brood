@@ -3241,6 +3241,11 @@ at three quarters of it, so a runaway ends with `E0043` rather than an
 out-of-memory kill that names nothing; elsewhere there is no cap unless you set one.
 `BROOD_MEM_LIMIT=0` turns the limits off.
 
+As the room under the soft limit goes, the collector runs more often, so that a program is
+stopped for what it keeps rather than for what it has let go of. It then spends more time
+collecting. A collection still needs room to copy into: a program that keeps more than about
+half of its limit may be stopped by it (ADR-1033).
+
 Policy stays in Brood: to spawn a capped worker, set the flag first thing in
 the spawned fn —
 

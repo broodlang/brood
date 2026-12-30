@@ -296,3 +296,56 @@ fn the_hard_limit_reached_while_loading_names_the_file() {
         "the abort did not name the file being loaded:\n{stderr}"
     );
 }
+
+/// Run `script` under the limit and require its `ok` line: garbage alone must not stop it.
+fn assert_fits(name: &str, script: &str) {
+    let (stdout, stderr) = run_limited(name, script);
+    assert!(
+        stdout.contains("ok"),
+        "a program that fits was stopped for its garbage:\n{stdout}\n{stderr}"
+    );
+}
+
+/// ADR-1033: a process keeping under half the ceiling, and throwing away strings as fast as it
+/// makes them. A major waited for the old generation to grow fourfold, so what the process had
+/// let go of filled the other half and it was stopped.
+#[test]
+fn dead_strings_do_not_stop_a_process_that_fits() {
+    assert_fits(
+        "dead-strings",
+        r#"
+(defn churn (left kept)
+  (if (= left 0) (count kept)
+    (churn (- left 1) (map (range 200) (fn (n) (str (string/repeat "y" 1000) left n))))))
+(let (held (map (range 160000) (fn (n) (str (string/repeat "x" 1000) n))) _ (churn 1000 []))
+  (io/puts "ok" (count held)))"#,
+    );
+}
+
+/// The same with small objects, where it is the nursery that has to stay within the room left:
+/// its next space is made beside the full one.
+#[test]
+fn dead_lists_do_not_stop_a_process_that_fits() {
+    assert_fits(
+        "dead-lists",
+        r#"
+(defn churn (left kept)
+  (if (= left 0) (count kept) (churn (- left 1) (map (range 20000) (fn (n) [n left])))))
+(let (held (map (range 450000) (fn (n) (list n (+ n 1)))) _ (churn 200 []))
+  (io/puts "ok" (count held)))"#,
+    );
+}
+
+/// And for data kept a while and then replaced, a queue's: it has reached the old generation,
+/// where only a major frees it.
+#[test]
+fn replaced_data_does_not_stop_a_process_that_fits() {
+    assert_fits(
+        "replaced",
+        r#"
+(defn part (round) (map (range 13000) (fn (n) (str (string/repeat "x" 1000) round n))))
+(defn slide (left kept)
+  (if (= left 0) (count kept) (slide (- left 1) (conj (into [] (drop kept 1)) (part left)))))
+(io/puts "ok" (slide 60 (into [] (map (range 10) part))))"#,
+    );
+}

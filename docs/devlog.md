@@ -5814,3 +5814,7 @@ is `1/2`, as the reader has it.
 
 **2026-12-30 — KI-489, and where a module is looked for is said once.** `%in-package` is the one way into a package's load, back out of it on a raise too. `%module-findable?`, which the
 checker asks, now looks where `require` does for a dependency's module in a folder (`%unregistered-module-file`).
+
+**2026-12-30 — ADR-1033: the collector works harder as the memory limit comes near.** A process was stopped at the soft limit for garbage a
+collection would have freed; now the nursery stays within a share of the room left, and a major is due sooner past half the limit. A queue of
+110 MB of strings runs under a limit of 256 MB, where one of 60 was stopped.

@@ -495,6 +495,45 @@ pub fn soft_limit_state() -> SoftLimit {
     }
 }
 
+/// What is left under the memory ceilings: see [`room`].
+#[derive(Clone, Copy, Debug)]
+pub struct Room {
+    /// The soft ceiling.
+    pub limit: usize,
+    /// Bytes left under it.
+    pub to_soft: usize,
+    /// Bytes left under the hard ceiling, where the runtime aborts.
+    pub to_hard: usize,
+}
+
+impl Room {
+    /// Is more than half of the soft ceiling in use?
+    pub fn short(&self) -> bool {
+        self.to_soft < self.limit / 2
+    }
+}
+
+/// How much room is left under the memory ceilings, or `None` with no soft one set or less than
+/// an eighth of it in use: a collector's question, at the end of a collection (ADR-1033).
+/// The shards are summed only past the eighth, by the sampled figure.
+pub fn room() -> Option<Room> {
+    let limit = SOFT_LIMIT.load(Ordering::Relaxed);
+    if limit == 0 || APPROX_LIVE.load(Ordering::Relaxed) <= limit / 8 {
+        return None;
+    }
+    let live = live_bytes();
+    let hard = HARD_LIMIT.load(Ordering::Relaxed);
+    Some(Room {
+        limit,
+        to_soft: limit.saturating_sub(live),
+        to_hard: if hard == 0 {
+            usize::MAX
+        } else {
+            hard.saturating_sub(live)
+        },
+    })
+}
+
 /// Is live memory within the last eighth of the soft ceiling, by the sampled figure? Two
 /// relaxed loads, for a hot path ([`soft_limit_state`] sums every shard).
 #[inline]

@@ -240,6 +240,8 @@ impl Heap {
         }
         let young_bytes = buffer_bytes_since(&self.local, BufferMark::default());
         let retained_bytes = young_bytes.saturating_add(old_bytes);
+        // Garbage gets no more than a share of the room under the memory ceiling (ADR-1033).
+        let room = crate::core::alloc::room();
         self.byte_budget_spent = false;
         self.nursery_budget_left = budget_units(if gc_stress() {
             // stress: the next fresh buffer collects again, whatever survived
@@ -247,7 +249,9 @@ impl Heap {
         } else {
             std::cmp::max(
                 nursery_byte_floor(),
-                (((retained_bytes as f64) * Self::gc_growth()) as usize).min(NURSERY_BYTE_MAX),
+                (((retained_bytes as f64) * Self::gc_growth()) as usize)
+                    .min(NURSERY_BYTE_MAX)
+                    .min(room.map_or(usize::MAX, |room| room.to_soft / 4)),
             )
         });
         // Next minor fires when the *young* gen reaches `gc_threshold`. Scale it with
@@ -259,7 +263,14 @@ impl Heap {
         let live_total = self.local_live_count() + self.old_live_count();
         self.gc_threshold = std::cmp::max(
             gc_floor(),
-            (((live_total as f64) * Self::gc_growth()) as usize).min(NURSERY_MAX),
+            (((live_total as f64) * Self::gc_growth()) as usize)
+                .min(NURSERY_MAX)
+                .min(room.map_or(usize::MAX, |room| {
+                    // The nursery, the headroom it is given, and the next one beside it while
+                    // that is copied to: a quarter of the room each way leaves some over.
+                    let held = slab_bytes(&self.local) + self.old_opt().map_or(0, slab_bytes);
+                    room.to_soft / 4 / (held / live_total.max(1)).max(size_of::<(Value, Value)>())
+                })),
         );
         // Escalate to a *major* (compact the old generation) only when it has grown
         // `major_growth()`× since the last major — so majors stay rare while minors keep
@@ -269,9 +280,17 @@ impl Heap {
         // Or when the old generation's buffers have grown as much: a few tenured objects can
         // own gigabytes of dead vector, which the object count would wait on indefinitely.
         let major_budget = self.extras().map_or(0, |extras| extras.major_buffer_budget);
-        if self.old_live_count() >= self.major_threshold
+        let old_total = old_bytes.saturating_add(self.old_opt().map_or(0, slab_bytes));
+        let kept_by_major = self.extras().map_or(0, |extras| extras.kept_by_major);
+        let due = self.old_live_count() >= self.major_threshold
             || old_bytes >= std::cmp::max(MAJOR_BYTE_FLOOR, major_budget)
-        {
+            || room.is_some_and(|room| major_due_near_ceiling(old_total, kept_by_major, room));
+        // A major copies what is live before it frees what is not, into slabs as large as those
+        // it leaves. One that would not fit under the hard ceiling would abort the runtime where
+        // the soft one stops a process. (The buffers move, and are not copied.)
+        let fits =
+            room.is_none_or(|room| self.old_opt().map_or(0, slab_capacity_bytes) < room.to_hard);
+        if due && fits {
             self.major_collect(extra_roots, extra_envs);
             let grown = self.old_live_count().saturating_mul(major_growth());
             self.major_threshold = std::cmp::max(major_floor(), grown);
@@ -283,7 +302,10 @@ impl Heap {
                 old_buffer_bytes_since(old, BufferMark::default(), &mut held)
                     .saturating_add(settle_held_blobs(old, &mut held))
             });
-            self.extras_mut().major_buffer_budget = old_bytes.saturating_mul(major_growth());
+            let kept_by_major = old_bytes.saturating_add(self.old_opt().map_or(0, slab_bytes));
+            let extras = self.extras_mut();
+            extras.major_buffer_budget = old_bytes.saturating_mul(major_growth());
+            extras.kept_by_major = kept_by_major;
         } else if tenure && !self.major_measured {
             // A fresh process's threshold is the floor, which says nothing of how much it
             // keeps. One whose first load tenures to just under the floor crosses it later in

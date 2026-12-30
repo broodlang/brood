@@ -149,6 +149,21 @@ pub(in crate::core::heap) const NURSERY_BYTE_MAX: usize = 512 * 1024 * 1024;
 /// — the byte twin of [`major_floor`].
 pub(in crate::core::heap) const MAJOR_BYTE_FLOOR: usize = 64 * 1024 * 1024;
 
+/// Is a major due for a process whose old generation holds `held` bytes, past half the memory
+/// ceiling (ADR-1033)? Where it holds an eighth of the ceiling, so that its garbage can matter,
+/// and has grown since the last major left `kept`, by a quarter of that and of the room there
+/// is: rarely at first, and more often as the room goes. At [`major_growth`]× a program was
+/// stopped at the ceiling for what it had already let go of.
+pub(in crate::core::heap) fn major_due_near_ceiling(
+    held: usize,
+    kept: usize,
+    room: crate::core::alloc::Room,
+) -> bool {
+    room.short()
+        && held >= room.limit / 8
+        && held >= kept.saturating_add(std::cmp::max(kept, room.to_soft) / 4)
+}
+
 /// RUNTIME-closure count at or above which the eval safepoint auto-runs a
 /// **RUNTIME** compaction ([`Heap::maybe_runtime_collect`]) — the shared-code
 /// analog of [`gc_floor`]. The region only grows on `def`/hot-reload (≈1 KB per

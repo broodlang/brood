@@ -556,6 +556,10 @@ pub(crate) struct HeapExtras {
 
     pub(crate) major_buffer_budget: usize,
 
+    /// All the bytes the last major left in the old generation, 0 before the first: what its
+    /// growth is measured from once memory is short (`major_due_near_ceiling`, ADR-1033).
+    pub(crate) kept_by_major: usize,
+
     /// The old generation's slots whose blob was held elsewhere too when last measured, and so
     /// not in `old_buffer_bytes` (`slabs::HeldBlob`). Each tenure re-reads their refcounts and
     /// counts a blob once the old generation is all that holds it — dead or not — so a blob a
