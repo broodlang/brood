@@ -1173,8 +1173,10 @@ pub fn report_drain_liveness(heap: &mut Heap) {
 /// new drain waits for the previous free, superseded code was never reclaimed again
 /// (120 000 redefinitions kept 116 000 closures). The waiting thread owns its heap, so it
 /// reports for itself — and copies out what it pins (`rehome_drain_pins`), exactly as the
-/// parked inspector does for a parked heap. Called from the root's wait loop.
-pub fn report_root_wait_liveness(heap: &mut Heap) {
+/// parked inspector does for a parked heap. Called from the root's wait loop, and by any
+/// thread blocked in a `receive`: a green process under a native frame (a check, an
+/// `eval-string`) holds its worker there, so it is neither running nor inspectable.
+pub fn report_blocked_wait_liveness(heap: &mut Heap) {
     heap.release_replaced_gens();
     if !heap.drain_active() {
         return;

@@ -1,9 +1,10 @@
-;; std/diff.blsp — LCS-based sequence diff.
+;; std/diff.blsp — sequence and line diffs.
 ;;
-;; Computes the shortest edit script (SES) between two sequences using a
-;; classic O(m*n) dynamic-programming LCS table, then backtracks to produce
-;; a list of `[:keep v]`, `[:delete v]`, and `[:insert v]` operations.
-;; Suitable for diffing small-to-medium sequences (up to a few hundred items).
+;; `seq` computes the shortest edit script (SES) between two sequences: it keeps what is
+;; equal at both ends, and for the middle builds a classic O(m*n) dynamic-programming LCS
+;; table and backtracks to a list of `[:keep v]`, `[:delete v]`, and `[:insert v]`
+;; operations. The middle should be small-to-medium (up to a few hundred items). `lines`
+;; answers the same shape from the kernel's line diff, for texts of any length.
 
 (defmodule diff
   "LCS-based diff: compute the shortest edit script between two sequences.
@@ -81,30 +82,68 @@
     (diff/seq [1 2 3] [1 3])   ;=> ([:keep 1] [:delete 2] [:keep 3])"
   (let (av (into [] (/seq a))
         bv (into [] (/seq b))
-        m (count av)
-        n (count bv))
+        shorter (math/min (count av) (count bv))
+        tail (equal-at-end av bv shorter)
+        head (equal-at-start av bv (- shorter tail))
+        a-end (- (count av) tail)
+        b-end (- (count bv) tail))
+    (append (keeps av 0 head)
+      (middle (seq/subvec av head a-end) (seq/subvec bv head b-end))
+      (keeps av a-end (count av)))))
+
+(defn- equal-at-start (a b limit)
+  "How many of the first `limit` items of `a` and `b` are the same, up to the first that differs."
+  (or (seq/find (range limit) (fn (i) (not (= (nth a i) (nth b i))))) limit))
+
+(defn- equal-at-end (a b limit)
+  "`equal-at-start`, counted from the ends of the two."
+  (let (m (dec (count a))
+        n (dec (count b)))
+    (or (seq/find (range limit) (fn (i) (not (= (nth a (- m i)) (nth b (- n i)))))) limit)))
+
+(defn- keeps (items from:int to:int)
+  (map (range from to) (fn (i) [:keep (nth items i)])))
+
+(defn- middle (a b)
+  "The ops between the equal ends of two sequences."
+  (let (m (count a)
+        n (count b))
     (cond
-      (= m 0) (map bv (fn (v) [:insert v]))
-      (= n 0) (map av (fn (v) [:delete v]))
-      else
-        (let (table (diff-build-table av bv m n))
-          (diff-backtrack table av bv m n nil)))))
+      (= m 0) (map b (fn (v) [:insert v]))
+      (= n 0) (map a (fn (v) [:delete v]))
+      else (diff-backtrack (diff-build-table a b m n) a b m n nil))))
 
 (defn lines (a:string b:string -> any)
   "Diff two strings line-by-line. `a` and `b` are split on `\\n` first.
-Returns a list of `[:keep line]`, `[:delete line]`, `[:insert line]` ops.
+Returns a list of `[:keep line]`, `[:delete line]`, `[:insert line]` ops. The changes are
+those of `line-hunks`, so two long texts that differ in little cost little; between two that
+have almost nothing in common it settles for a short script, not always the shortest.
 
     (count (diff/lines \"a\nb\" \"a\nc\"))   ;=> 3"
-  (seq (string/split a "\n") (string/split b "\n")))
+  ;; `line-hunks` takes a final newline to end the last line and `split` to start an empty
+  ;; one. With one more newline on both texts, its lines are exactly the ones split here.
+  (let (old (into [] (string/split a "\n"))
+        new (into [] (string/split b "\n"))
+        [done ops] (fold (line-hunks (str a "\n") (str b "\n"))
+                     [0 []]
+                     (fn ([at ops] [old-start old-count new-start new-count])
+                       (let (old-end (+ old-start old-count))
+                         [old-end
+                           (-> ops
+                             (into (keeps old at old-start))
+                             (into (map (range old-start old-end) (fn (i) [:delete (nth old i)])))
+                             (into (map (range new-start (+ new-start new-count))
+                                     (fn (i) [:insert (nth new i)]))))]))))
+    (append ops (keeps old done (count old)))))
 
 ;; ---- the line diff of two whole texts, native (ADR-468) ---------------------
-;; `seq` above is an O(m·n) table: right for a few hundred items, wrong for a source file,
+;; `seq` above is an O(m·n) table: right for a few hundred changed items, wrong for a file,
 ;; which is why a change gutter used to shell out to `git diff --no-index` per idle beat.
 ;; `line-hunks` is the kernel's Myers diff with git's indent-heuristic compaction — the
 ;; same hunks `git diff --unified=0` prints, 0-based — and `line-status` reads them the way
 ;; a change gutter does.
 
-(defn line-hunks (old new)
+(defn line-hunks (old new -> (vector (tuple int int int int)))
   "The line diff of `old` and `new` (strings or ropes) as git's zero-context hunks, in
 order: `[old-start old-count new-start new-count]`, 0-based. Lines `old-start..+old-count`
 became lines `new-start..+new-count`; a count of 0 is a pure insertion or deletion whose

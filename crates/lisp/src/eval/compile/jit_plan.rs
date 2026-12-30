@@ -573,6 +573,8 @@ fn non_tail_call_count(code: &[Inst]) -> usize {
 /// One `try` of a chunk (ADR-891): `TryEnter` at `enter`, the body after it up to and
 /// including the `TryExit` at `exit`, a `Jump` past the handler, and the handler at `handler`,
 /// which starts with the caught value in slot `bind_slot`.
+// Without native code only the layout is checked, and nobody asks where a handler is.
+#[cfg_attr(not(feature = "jit"), allow(dead_code))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TryRegion {
     pub(crate) enter: usize,
@@ -584,6 +586,7 @@ pub(crate) struct TryRegion {
 impl TryRegion {
     /// Is `ip` in the body, where an error is this region's to catch? A frame paused there
     /// (just after a call, the `TryExit` not yet run) is inside it.
+    #[cfg(feature = "jit")]
     pub(crate) fn holds(&self, ip: usize) -> bool {
         ip > self.enter && ip <= self.exit
     }

@@ -118,6 +118,15 @@ Brood."
   ;; check-allow :discarded-catch — the raise IS the answer: nil means "not UTF-8"
   (check-allow :discarded-catch (try (string/bytes-> head-bytes) (catch _ nil))))
 
+;; Whether `line` is a request line: a method, a target and an HTTP version, one space
+;; between them (RFC 9112 §3). `parse-request` fills in what is missing, for text a program
+;; hands it, so a request with no target from the network was answered as `GET /`.
+(defn- http-request-line? (line)
+  (match (string/split line " ")
+    ((method target version)
+      (and (not (empty? method)) (not (empty? target)) (string/starts-with? version "HTTP/")))
+    (_ false)))
+
 (defn- http-read-raw (sock)
   ;; `http-read-until` returns whatever it accumulated on EOF/timeout even
   ;; without the terminator (a peer that half-sends a head then drops), so the
@@ -139,6 +148,8 @@ Brood."
         (cond
           (> marker http/*max-head-bytes*) (http-refusal 431 "the request head is too large")
           (nil? head-text) (http-refusal 400 "the request head is not UTF-8")
+          (not (http-request-line? (first (string/split head-text "\r\n"))))
+            (http-refusal 400 "the request line is not METHOD TARGET HTTP/VERSION")
           else
             (match (http-body-framing head-text)
               ([:refuse status message] (http-refusal status message))
@@ -160,9 +171,9 @@ through the blank line, plus the body when `Content-Length` declares one. Return
 the raw request as a `bytes` value, nil if the peer closed without sending a whole
 head, or — for a request the server will not read — the refusal `response` to answer
 it with: 413 for a body over `http/*max-body-bytes*`, 431 for a head over
-`http/*max-head-bytes*`, 400 for a head that is not UTF-8 or a `Content-Length` that is
-not one non-negative integer, and 501 for `Transfer-Encoding` (400 beside a
-`Content-Length`), which this server does not decode.
+`http/*max-head-bytes*`, 400 for a head that is not UTF-8, a first line that is not a
+request line, or a `Content-Length` that is not one non-negative integer, and 501 for
+`Transfer-Encoding` (400 beside a `Content-Length`), which this server does not decode.
 
 The socket must be in **binary mode** (the server sets it once, for the
 connection's whole life) so the framing is byte-faithful: chunks arrive as
@@ -937,7 +948,7 @@ response map (`:body` is `bytes`; see `body-text`).
           (or (not (int? size)) (< size 0)) (failure (str "http: a bad chunk size: " text))
           (> (+ have size) http/*max-response-bytes*)
             (failure "http: response exceeded http/*max-response-bytes*")
-          (= size 0) (http-read-trailers sock rest (bytes/append (reverse acc)))
+          (= size 0) (http-read-trailers sock rest (bytes/append (reverse acc)) 0)
           else
             (let (chunk (http-read-exactly sock (+ size 2) rest))
               (if (failure? chunk)
@@ -947,19 +958,24 @@ response map (`:body` is `bytes`; see `body-text`).
                   (cons (bytes/slice (first chunk) 0 size) acc)
                   (+ have size)))))))))
 
-(defn- http-read-trailers (sock seed body)
+(defn- http-read-trailers (sock seed body have)
+  ;; `have` the bytes of trailer read so far: they are headers, and held to a head's size
   (let (line (http-read-line sock seed))
     (cond
       (failure? line) line
       (= (count (first line)) 2) [body (second line)]
-      else (http-read-trailers sock (second line) body))))
+      (> have http/*max-head-bytes*) (failure "http: the response's trailers are too large")
+      else (http-read-trailers sock (second line) body (+ have (count (first line)))))))
 
-(defn- http-read-to-close (sock seed)
-  ;; a body with no framing: everything until the server closes
-  (receive
-    ([:tcp ^sock d] (http-read-to-close sock (bytes/append seed d)))
-    ([:tcp-closed ^sock] [seed #b""])
-    (after *connection-timeout-ms* (failure "http: timed out reading the body"))))
+(defn- http-read-to-close (sock chunks have)
+  ;; a body with no framing: everything until the server closes. `chunks` in reverse and
+  ;; `have` their bytes, as in `http-collect`: joined once, and held to the same limit.
+  (if (> have http/*max-response-bytes*)
+    (failure "http: response exceeded http/*max-response-bytes*")
+    (receive
+      ([:tcp ^sock d] (http-read-to-close sock (cons d chunks) (+ have (count d))))
+      ([:tcp-closed ^sock] [(bytes/append (reverse chunks)) #b""])
+      (after *connection-timeout-ms* (failure "http: timed out reading the body")))))
 
 (defn read-response (sock &optional (seed #b"") (method "GET"))
   "Read one HTTP/1.1 response off `sock` (which the caller owns, in binary mode), framed as
@@ -987,7 +1003,7 @@ nothing but its close.
                    no-body? [#b"" rest]
                    chunked? (http-read-chunks sock rest nil 0)
                    (int? length) (http-read-exactly sock length rest)
-                   else (http-read-to-close sock rest)))
+                   else (http-read-to-close sock (list rest) (count rest))))
         (if (failure? body)
           body
           {:response (assoc resp :body (first body))

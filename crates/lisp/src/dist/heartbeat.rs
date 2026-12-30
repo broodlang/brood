@@ -63,6 +63,16 @@ pub(super) fn ensure_heartbeat() {
     }
 }
 
+/// Since when this node has been watching its links, after a sleep from `slept_at` to `now`.
+/// A sleep that took a whole interval too long means the node itself was stopped (a paused
+/// container or virtual machine, a `SIGSTOP`). What a peer sent meanwhile is unread, and one
+/// stopped along with it sent nothing, so the watch starts again: the silence so far is no
+/// evidence, and a peer that is really gone is found one [`DOWN_AFTER`] later.
+fn watched_since(watching_since: u64, slept_at: u64, now: u64) -> u64 {
+    let stopped = now.saturating_sub(slept_at) >= 2 * HEARTBEAT_INTERVAL.as_millis() as u64;
+    if stopped { now } else { watching_since }
+}
+
 /// On each tick, inspect every link. Three tiers by silence duration:
 ///
 /// * `elapsed > DOWN_AFTER` — link is dead; `shutdown` it (reader calls `drop_link`
@@ -71,6 +81,8 @@ pub(super) fn ensure_heartbeat() {
 ///   one interval; send a `Ping` so the peer's `Pong` refreshes `last_seen`.
 /// * `elapsed ≤ HEARTBEAT_INTERVAL` — received a frame within the last interval;
 ///   the link is clearly active, skip the probe.
+///
+/// Only silence this node was running to hear counts ([`watched_since`]).
 ///
 /// The idle gate is the key safety property: a high-traffic link whose bounded
 /// writer queue is momentarily full would otherwise hit `try_send` failure on a
@@ -92,9 +104,12 @@ fn heartbeat_loop() {
     };
     let down_after_ms = DOWN_AFTER.as_millis() as u64;
     let idle_after_ms = HEARTBEAT_INTERVAL.as_millis() as u64;
+    let mut watching_since = now_millis();
     loop {
+        let slept_at = now_millis();
         std::thread::sleep(HEARTBEAT_INTERVAL);
         let now = now_millis();
+        watching_since = watched_since(watching_since, slept_at, now);
         // Snapshot under the lock, then act without holding it (shutdown/send can block).
         // (sock, tx, last_seen_millis) per link.
         type LinkSnapshot = (Arc<super::Stream>, SyncSender<super::Outbound>, u64);
@@ -113,7 +128,7 @@ fn heartbeat_loop() {
         };
         for (sock, tx, last) in links {
             let elapsed = now.saturating_sub(last);
-            if elapsed >= down_after_ms {
+            if now.saturating_sub(last.max(watching_since)) >= down_after_ms {
                 // Silent for DOWN_AFTER or longer → declare dead.
                 let _ = sock.shutdown(Shutdown::Both);
             } else if elapsed > idle_after_ms {

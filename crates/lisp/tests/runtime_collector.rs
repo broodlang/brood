@@ -1741,7 +1741,7 @@ fn a_child_of_a_clean_process_starts_acknowledged() {
     assert!(interp.heap.age_runtime(), "age to gen 1");
     interp.heap.migrate_live_globals(0);
     interp.heap.begin_gen_drain(0);
-    process::report_root_wait_liveness(&mut interp.heap);
+    process::report_blocked_wait_liveness(&mut interp.heap);
     let clean = interp.heap.drain_acked_count();
     assert_eq!(clean, 1, "the root reported clean");
     interp
@@ -1789,4 +1789,57 @@ fn a_check_puts_back_a_load_path_that_reads_after_the_cycles_it_ran() {
         .map(|_| ())
         .map_err(|error| error.message().to_string());
     assert_eq!(out, Ok(()));
+}
+
+/// A green process waiting for a message under a native frame blocks its worker: it reaches
+/// no safepoint and is not parked where the drain can inspect it. It answers from the wait,
+/// and what it holds of the draining generation is copied out for it.
+#[test]
+fn a_process_blocked_under_a_native_frame_answers_a_drain() {
+    LazyLock::force(&MEM_GUARD);
+    let mut interp = Interp::new();
+    interp.heap.set_rt_auto_collect(false);
+    let blocks = process::dirty_receive_block_count();
+    interp
+        .eval_str(
+            r#"
+(def held (list (str "kept " "one") (str "kept " "two")))
+(def me (self))
+(def blocked
+  (spawn (let (kept held)
+           (reflect/eval-string "(receive (:stop nil))")
+           (send me [:kept kept]))))
+"#,
+        )
+        .expect("a process that waits inside an evaluation");
+    let waited = std::time::Instant::now();
+    while process::dirty_receive_block_count() == blocks {
+        assert!(waited.elapsed().as_secs() < 20, "the child never blocked");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // From here only the child holds the list.
+    interp.eval_str("(def held nil)").expect("let go of it");
+    // Past the answer it gives on its way into the wait.
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(interp.heap.age_runtime(), "age to gen 1");
+    interp.heap.migrate_live_globals(0);
+    interp.heap.begin_gen_drain(0);
+    let asked = std::time::Instant::now();
+    loop {
+        // (the root answers for itself, as it does while it waits)
+        process::report_blocked_wait_liveness(&mut interp.heap);
+        if process::free_drained_gen(&interp.heap) {
+            break;
+        }
+        assert!(
+            asked.elapsed().as_secs() < 10,
+            "the blocked process holds the drain open: {} answered",
+            interp.heap.drain_acked_count(),
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let kept = interp
+        .eval_str("(do (send blocked :stop) (receive ([:kept kept] kept) (after 20000 :none)))")
+        .expect("the child answers");
+    assert_eq!(interp.print(kept), r#"("kept one" "kept two")"#);
 }

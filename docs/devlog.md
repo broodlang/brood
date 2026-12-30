@@ -5764,3 +5764,26 @@ from 17.4-18.4 ms to 13.3-15.1, but for one run's 18.0 at 100 s; the last 40 s o
 **2026-12-30 — Brood is less late on a busy machine (ADR-1032).** With every core taken by both other programs and Brood, timers and spawns were
 6 ms late one time in a hundred; they are 2 ms late now. The threads something waits on ask Linux for shorter turns. All-core computing on a
 quiet machine pays 4 %. `scripts/busy-probe.sh` measures it.
+
+**2026-12-30 — A process blocked under a native frame no longer holds the shared region.** A green process that waits for a message inside a check, an
+`eval-string` or a callback of a built-in blocks its worker, where it reached no safepoint and could not be inspected as a parked one is: every
+cycle of the shared region waited until its message came. It now answers from the wait, 20 times a second, as a root does (KI-474's rule for
+`nest` commands, `report_blocked_wait_liveness`), and what it holds of the draining generation is copied out for it. Guard:
+`a_process_blocked_under_a_native_frame_answers_a_drain` (`runtime_collector.rs`), red without the answer and without the copy.
+
+**2026-12-30 — A link outlives a pause of both its nodes (KI-482).** A node that was itself stopped, as in a paused container, no longer counts that
+time as its peer's silence.
+
+**2026-12-30 — The HTTP server refuses a request with no request line.** `GET` with no target, a missing version or an empty line was answered as
+`GET /`, since `parse-request` fills in what a program's own text leaves out. From the network it is a 400 now. Found by a probe of bad clients:
+400 silent connections, 200 half requests, 20 that never read 20 MB and 300 that hang up midway left ordinary requests at 3 to 6 ms.
+
+**2026-12-30 — Long numbers read in less than the square of their length (KI-483).** 2 million digits: 7.6 s before, 0.3 s now. One such number in a request held
+a worker all that time. `decimal/of` refuses `1_000`, as every other reader of numbers does.
+
+**2026-12-30 — A diff costs what changed, not the square of the text.** `diff/lines` filled a table of every old line by every new one, also for two equal texts: 11 s
+at 8000 lines. It now reads the kernel's line diff (ADR-468), and `diff/seq` keeps what is equal at both ends before it builds its table: 5 ms each. As many items are
+kept as before; among repeated items a change may be shown at another of the equal places. Found by timing the everyday functions at n, 2n and 4n.
+
+**2026-12-30 — A kept-alive connection holds every response to the size limit (KI-484).** A body with no length was read without one, and each piece copied all before
+it: 60 MB took 13.4 s, now 65 ms, and an endless one is a `failure` at `http/*max-response-bytes*`. Trailers stop at `http/*max-head-bytes*`.

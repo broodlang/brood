@@ -8,7 +8,7 @@
 //! 1. A ROOT context blocked waiting on a top-level program (every `brood FILE` run, ADR-135)
 //!    stayed in the live set but reached no safepoint and was not a parked green process the
 //!    coordinator could inspect, so it never acknowledged a drain. The wait now reports for
-//!    itself (`report_root_wait_liveness`).
+//!    itself (`report_blocked_wait_liveness`).
 //! 2. The free was attempted once per 64 collector entries, and entries come only at
 //!    doublings of the code region — so in practice never. It is attempted at every entry.
 //!

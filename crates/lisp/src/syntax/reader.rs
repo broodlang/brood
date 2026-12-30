@@ -14,6 +14,7 @@ use crate::core::keywords as kw;
 use crate::core::value::{self, Value};
 use crate::error::{LispError, Pos};
 use crate::syntax::atom::{self, AtomKind};
+use crate::syntax::digits;
 use crate::syntax::scanner::{BarScan, Scanner, StringScan};
 
 // A first-line `#!…` shebang belongs to a source FILE, so the whole-source readers
@@ -749,18 +750,18 @@ impl<'a> Parser<'a> {
             // allocate a `Value::BigInt`. `looks_integer` guaranteed the token is
             // all digits + optional sign, so the parse only fails on something
             // `classify` would never have routed here — guard it anyway.
-            AtomKind::IntOverflow => match token.parse::<num_bigint::BigInt>() {
-                Ok(n) => Ok(self.heap.alloc_bigint(n)),
-                Err(_) => Err(self.err_at(
+            AtomKind::IntOverflow => match digits::integer(token, 10) {
+                Some(n) => Ok(self.heap.alloc_bigint(n)),
+                None => Err(self.err_at(
                     self.s.pos_at(token_start),
                     format!("malformed integer literal: {}", token),
                 )),
             },
             // A `M`-suffixed decimal literal (`1.50M`). `classify` already validated
             // the prefix, so strip the suffix and parse it as a BigDecimal.
-            AtomKind::Decimal => match token[..token.len() - 1].parse::<bigdecimal::BigDecimal>() {
-                Ok(n) => Ok(self.heap.alloc_decimal(n)),
-                Err(_) => Err(self.err_at(
+            AtomKind::Decimal => match digits::decimal(&token[..token.len() - 1]) {
+                Some(n) => Ok(self.heap.alloc_decimal(n)),
+                None => Err(self.err_at(
                     self.s.pos_at(token_start),
                     format!("malformed decimal literal: {}", token),
                 )),
@@ -800,7 +801,7 @@ impl<'a> Parser<'a> {
             // routed here; handled rather than asserted.
             AtomKind::RadixOverflow => {
                 match atom::radix_parts(token).and_then(|(radix, digits, negative)| {
-                    num_bigint::BigInt::parse_bytes(digits.as_bytes(), radix)
+                    digits::integer(digits, radix)
                         .map(|magnitude| if negative { -magnitude } else { magnitude })
                 }) {
                     Some(n) => Ok(self.heap.alloc_bigint(n)),

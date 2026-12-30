@@ -18,7 +18,7 @@
 //! - all three: data counted by the trigger (`CodeSlabs::size_units`), and each process
 //!   letting go of a replaced generation (`Heap::release_replaced_gens`);
 //! - a root context blocked in a `receive` while a child drives: the root answering a drain
-//!   from there (`report_root_wait_liveness` in `scan_until_answered`);
+//!   from there (`report_blocked_wait_liveness` in `scan_until_answered`);
 //! - a top-level form that runs for the whole program and holds literals: those moved
 //!   under the running code (`rewrite_live_arm_handles`).
 

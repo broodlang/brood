@@ -59,7 +59,7 @@ fn every_carrier_of_a_receive_deadline_holds_the_newtype() {
         ),
         (
             "crates/lisp/src/process/mailbox.rs",
-            "deadline: Option<SchedDeadline>) {",
+            "deadline: Option<SchedDeadline>,) {",
         ),
         (
             "crates/lisp/src/error.rs",
@@ -74,9 +74,11 @@ fn every_carrier_of_a_receive_deadline_holds_the_newtype() {
             "deadline: Option<crate::process::SchedDeadline>",
         ),
     ];
+    // Without the spaces and line breaks: where a signature is broken is rustfmt's business.
+    let solid = |text: &str| text.split_whitespace().collect::<String>();
     for (file, needle) in carriers {
         assert!(
-            source(file).contains(needle),
+            solid(&source(file)).contains(&solid(needle)),
             "{file} no longer carries a receive deadline as `SchedDeadline` (`{needle}`) — \
              a bare `Instant` there is outside the clock-domain guarantee"
         );

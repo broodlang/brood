@@ -5,6 +5,56 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-484 — A connection read an endless response into memory ✅ fixed 2026-12-30
+
+**Symptom.** `http/request-on` against a server that names no length and does not close: the caller gave up after 90 s, the connection's process read
+on, at 1.4 GB. A body of 60 MB sent that way and closed took 13.4 s; with a `Content-Length` 0.1 s. Not reported from a program.
+
+**Cause.** `http-read-to-close` appended each piece to everything read so far, and never looked at `http/*max-response-bytes*`, which every other
+reader of a response holds to. Trailers after a chunked body had a limit for one line and none for all.
+
+**Fix.** The pieces are kept in a list and joined once, as `http-collect` does, and held to the same limit; trailers are held to
+`http/*max-head-bytes*`. The 60 MB body: 65 ms.
+
+**Why it survived.** `http/request` and the server had both been gone over for this (ADR-142); the kept-alive reader came later (ADR-451), and its tests name a length.
+
+**Guard.** "a response that says no length, or never ends" in `tests/http_keepalive_test.blsp`.
+
+## KI-483 — Reading a long number took the square of its length ✅ fixed 2026-12-30
+
+**Symptom.** `(string/->number (string/repeat "7" 2000000))` took 7.6 s and `json/decode` of the same text as long. It is one native call, so
+nothing preempts it: a JSON body of 8 MB, the server's default limit, would have held a worker for about two minutes, and one for each
+worker stops the runtime. Not reported from a program.
+
+**Cause.** `num_bigint` reads digits a word at a time and multiplies the whole number so far at each step. `string/->number` also read the
+number once to learn that it was one, and again for its value.
+
+**Fix.** `syntax/digits.rs`: more than 2048 digits are cut in two at a power of the base, each part read, and the two put together with one
+multiplication. Whether a text is an integer is asked of its characters. Used by `string/->number`, the reader's integers and decimals,
+`decimal/of` and numbers from another node. 2 million digits: 0.3 s. `decimal/of` no longer takes `1_000`, which no other number did.
+
+**Why it survived.** The bignum fuzzers and tests check values, and their numbers have tens of digits. A probe that times each reader of outside
+text at n, 2n and 4n characters found it; JSON, CSV, URLs, Markdown and HTTP heads all grow in step with their input.
+
+**Guard.** `the_time_does_not_grow_with_the_square`, and `a_long_number_reads_as_the_library_reads_it` for the values (`syntax/digits.rs`).
+
+## KI-482 — A node paused with its peer declared the peer dead on waking ✅ fixed 2026-12-30
+
+**Symptom.** Two linked nodes stopped for 8 s and started again: `[:nodedown …]` on a healthy link, and calls over it timed out. Not
+reported from a program; a paused container or virtual machine, or a `SIGSTOP`, does it. (A laptop's sleep does not: the clock stops too.)
+
+**Cause.** The heartbeat thread compared the time of the last frame with the clock. After a pause the first tick found 8 s of silence, past
+`DOWN_AFTER`, and shut the link down before it had read or asked anything.
+
+**Fix.** A tick that comes a whole interval late means this node was itself stopped, and the silence so far is no evidence: the watch starts
+again (`watched_since` in `dist/heartbeat.rs`). A peer that is really gone is found 6 s later. When only one of the two is paused the other
+still, rightly, drops it.
+
+**Why it survived.** The node tests kill, disconnect and restart peers, and none stops one. Load does not show it: with 24 to 120 busy threads on
+12 cores no link dropped and the slowest remote call took 34 ms.
+
+**Guard.** `a_link_outlives_a_pause_of_both_its_nodes` (`crates/cli/tests/distribution.rs`), red with the watch never started again.
+
 ## KI-481 — Native code adopted from another copy read literals nobody moved ✅ fixed 2026-12-30
 
 **Symptom.** CI's suite with contracts armed: two documented examples of `map` raised `parameter: expected a symbol, got string ("output")`.
@@ -1667,7 +1717,7 @@ closure count. The stride's comment claimed the free was tried at each doubling;
 back-off it relied on was added after the stride and compounded with it.
 
 **Fix.** The root's wait (`ProgramExit::wait_with_heap`) wakes every 50 ms during a drain and
-reports, and rehomes, for its own heap (`report_root_wait_liveness`); the free is attempted at
+reports, and rehomes, for its own heap (`report_blocked_wait_liveness`); the free is attempted at
 every collector entry. A free from the report that completes a drain was tried too and taken
 out: with cold caches it freed a generation still in use under `BROOD_GC_STRESS` (CI's
 `gcstress`, 2026-11-23) — the collector's own entry is the safe point to free from.

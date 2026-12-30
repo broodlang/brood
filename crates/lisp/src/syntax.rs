@@ -8,6 +8,7 @@
 
 pub mod atom;
 pub mod cst;
+pub(crate) mod digits;
 pub mod pattern;
 pub mod printer;
 pub mod reader;
