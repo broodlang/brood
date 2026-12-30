@@ -5,6 +5,17 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-485 — A graphics card with no room ended every window ✅ fixed 2026-12-30
+
+**Symptom.** A game started while the graphics card was full: every window of the runtime ended, on a panic of the window's thread.
+
+**Cause.** A texture the card has no room for is an error of the device that nothing caught, and `wgpu` panics on one of those.
+
+**Fix.** A window's own textures (an app's, a picture's, a page of glyphs) are made inside error scopes; one the card did not make is not kept, and the
+app is told with `[:display-degraded {:what :texture …}]`, once for each. `BROOD_GUI_GPU_MEMORY` says each large texture a library makes.
+
+**Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
+
 ## KI-486 — A request that may have been acted on was sent again ✅ fixed 2026-12-30
 
 **Symptom.** `(http/request-on conn "POST" …)` on a connection used before: when the server took the request and closed, answered in part, or did not
