@@ -43,7 +43,7 @@
 (defn- %drop-loop (coll n)
   (if (or (<= n 0) (empty? coll)) coll (%drop-loop (rest coll) (- n 1))))
 
-;; (seq/take-while pred coll) / (seq/drop-while pred coll) split on the first failure.
+;; (seq/take-while coll pred) / (seq/drop-while coll pred) split on the first failure.
 (defn seq/take-while (coll pred)
   "The leading items of `coll` for which `(pred x)` holds, as a list — like `take`, which
 also returns a list whatever it was given.
@@ -65,7 +65,7 @@ refuses it (walk `(string/->list s)`)."
       (%take-while-acc pred (rest coll) (cons (first coll) acc))
       (reverse acc))))
 
-;; (any? pred coll) -> true if pred holds for any element; (every? pred coll) ->
+;; (any? coll pred) -> true if pred holds for any element; (every? coll pred) ->
 ;; true if it holds for all (vacuously true on the empty list). Booleans, by the
 ;; `?` convention — use `find` to recover the matching element itself.
 (defn any? (coll pred)

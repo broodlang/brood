@@ -1027,7 +1027,7 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
         }
         "transient" | "persistent!" | "conj!" | "assoc!" | "disj!" | "pop!" => {
             "Brood collections are persistent and immutable — there are no \
-             transients; `conj`/`disj`/`assoc`/`dissoc`/`into` return fresh values."
+             transients; `conj`/`set/disj`/`assoc`/`dissoc`/`into` return fresh values."
         }
         // Polymorphism/type constructs from other languages → point at `ability`
         // (`defprotocol`/`defimpl` were retired in its favour). `deftype` is NOT here: the
@@ -1046,12 +1046,12 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
              `type-of` kind, or a record's id), extensible from any module; \
              `:dispatch [0 1]` on the ability chooses by several arguments together. Or \
              dispatch with `match`/`cond`; multi-clause `defn` dispatches on arity or \
-             pattern. (`defprotocol`/`defimpl` were retired in favour of `ability`.)"
+             pattern. (`defprotocol`/`defimpl` were retired in favour of `defability`.)"
         }
         "lazy-seq" | "lazy-cat" => {
-            "Brood has no `lazy-seq` thunk. `map`/`filter` are EAGER; for a fusing, \
+            "Brood has no `lazy-seq` thunk. `map`/`seq/filter` are EAGER; for a fusing, \
              single-pass pipeline use the lazy seq-view combinators `seq/lmap`/`seq/lfilter`/\
-             `seq/lkeep`/`seq/lremove` threaded with `->` (ADR-111), and `(range n)` is \
+             `seq/lkeep`/`seq/lreject` threaded with `->` (ADR-111), and `(range n)` is \
              already a lazy O(1) value. For an unbounded/streaming source, a process that \
              `send`s values."
         }
@@ -1060,7 +1060,7 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
         "->>" | "some->>" | "cond->>" => {
             "Brood has one pipe, `->`: every collection function takes its collection \
              first (ADR-308), so the threaded value is always the first argument — \
-             `(-> xs (map f) (seq/filter even?))`. Where a step's subject is not first, \
+             `(-> xs (map f) (seq/filter int?))`. Where a step's subject is not first, \
              `$` places the value: `(-> n (- 100 $))`. `cond->` is the conditional pipe."
         }
         "progn" | "begin" => "Brood spells `progn`/`begin` as `do`.",
@@ -1093,8 +1093,8 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
         "cdr" => "Brood spells `cdr` as `rest` (ADR-154 removed the Lisp lineage names).",
         "concat" => "Brood spells `concat` as `append` (any number of lists/vectors → a list).",
         "some?" => {
-            "Brood has no `some?`. For \"does any element match\" use `(any? pred \
-             coll)`; for Clojure's non-nil test write `(not (nil? x))`. (`some?` was \
+            "Brood has no `some?`. For \"does any element match\" use `(any? coll \
+             pred)`; for Clojure's non-nil test write `(not (nil? x))`. (`some?` was \
              freed deliberately — it used to mean the former and reads as the latter.)"
         }
         "length" => "Brood spells `length` as `count` (works on any collection, plus strings).",
@@ -1119,8 +1119,8 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
         "#" => {
             "Brood has only two `#` literals — `#{…}` (a set) and `#b\"…\"` (bytes). \
              It has no `#(…)` lambda shorthand (write `(fn (x) …)`), no `#_` form \
-             discard (use `(comment …)` or `;`), no `#\"…\"` regex literal (`(require \
-             'regex)`), and no `#'` var quote (a plain `'foo` is a symbol)."
+             discard (use `(comment …)` or `;`), no `#\"…\"` regex literal (`regex/match?` takes the \
+             pattern as a string), and no `#'` var quote (a plain `'foo` is a symbol)."
         }
         _ => return None,
     })

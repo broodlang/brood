@@ -71,6 +71,59 @@ fn lambda_is_retired_and_hints_at_fn() {
     );
 }
 
+/// Every piece of code a foreign-name hint quotes is code of today's language. Hand-picked
+/// assertions let `(any? pred coll)`, `even?` and `seq/lremove` stand after the functions moved.
+/// The names are read off the table's own arms, so a new hint is held to it as well.
+#[test]
+fn what_a_foreign_name_hint_quotes_exists() {
+    let source = include_str!("../../../eval.rs");
+    let table = source
+        .split_once("fn foreign_construct_hint(")
+        .and_then(|(_, rest)| rest.split_once("_ => return None"))
+        .expect("the hint table")
+        .0;
+    // An arm: `"car" => …` or `"set!" | "setq" => {`.
+    let foreign: Vec<&str> = table
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with('"'))
+        .filter_map(|line| line.split_once(" =>"))
+        .flat_map(|(names, _)| names.split(" | ").map(|name| name.trim_matches('"')))
+        .collect();
+    assert!(foreign.len() > 60, "the table's arms: {foreign:?}");
+    let mut checked = 0;
+    let mut wrong = Vec::new();
+    for name in &foreign {
+        let hint = crate::eval::foreign_construct_hint(name)
+            .unwrap_or_else(|| panic!("`{name}` was read as an arm and has no hint"));
+        // Every odd piece is between backticks. `#…` is reader syntax, `$` and `;` are signs,
+        // `:use` and `:dispatch` are clauses, and a hint may name the foreign form itself.
+        for quoted in hint.split('`').skip(1).step_by(2) {
+            if quoted.starts_with(['#', '$', ';', ':', '&', '\''])
+                || quoted.starts_with("(:")
+                || foreign.contains(&quoted)
+            {
+                continue;
+            }
+            let code = quoted.replace('…', "nil");
+            let warned = file_warnings(&format!(
+                "(defn probe (f: (any -> any) x xs:vector n:int pred: (any -> any) coll:vector) {code})"
+            ));
+            checked += 1;
+            wrong.extend(
+                warned
+                    .iter()
+                    .filter(|warning| {
+                        warning.contains("unbound symbol") || warning.contains("expects")
+                    })
+                    .map(|warning| format!("`{name}`: `{quoted}`: {warning}")),
+            );
+        }
+    }
+    assert!(checked > 60, "only {checked} pieces of code were checked");
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 #[test]
 fn fn_form_is_not_unbound() {
     // Regression (originally found via the `lambda` alias, retired in ADR-162): a fn

@@ -24,13 +24,13 @@
     "(let (% $) (when (not (nil? %)) ^))" "(match $ ([% _] ^) (:a $) (nil $) (_ $))"
     "(match $ ({:a %} ^) (_ $))" "(list $ $)" "(vector $ $)" "[$ $]" "[$]" "{:a $ :b $}" "{$ $}"
     "(cons $ $)" "(conj $ $)" "(first $)" "(rest $)" "(second $)" "(last $)" "(nth $ $)"
-    "(nth $ 0 $)" "(count $)" "(empty? $)" "(reverse $)" "(concat $ $)" "(into $ $)" "(take $ $)"
+    "(nth $ 0 $)" "(count $)" "(empty? $)" "(reverse $)" "(append $ $)" "(into $ $)" "(take $ $)"
     "(drop $ $)" "(get $ $)" "(get $ :a)" "(get $ :b $)" "(assoc $ :a $)" "(dissoc $ :a)"
     "(merge $ $)" "(keys $)" "(vals $)" "(contains? $ $)" "(includes? $ $)" "(index-of $ $)"
-    "(map $ (fn (%) ^))" "(filter $ (fn (%) ^))" "(seq/mapv $ (fn (%) ^))" "(seq/keep $ (fn (%) ^))"
+    "(map $ (fn (%) ^))" "(seq/filter $ (fn (%) ^))" "(seq/mapv $ (fn (%) ^))" "(seq/keep $ (fn (%) ^))"
     "(fold $ $ (fn (total %) ^))" "(sort $)" "(range $)" "(str $ $)" "(string/upper $)"
     "(string/split $ $)" "(string/->number $)" "(->string $)" "(identity $)" "((fn (%) ^) $)"
-    "(try $ (catch % ^))" "(some? $ (fn (%) ^))" "(every? $ (fn (%) ^))" "(type-of $)"])
+    "(try $ (catch % ^))" "(seq/some? $ (fn (%) ^))" "(every? $ (fn (%) ^))" "(type-of $)"])
 
 (defn leaf (names)
   (if (and (not (empty? names)) (< (draw-int 0 9) 6)) (draw-choice names) (draw-choice literals)))
@@ -78,5 +78,16 @@
     (string/join (map (range 25) (fn (_) (str "(io/puts (ask " (pr-str (expression 3 [])) "))")))
       "\n")
     "\n"))
+
+;; An expression that raises says nothing, so a template that calls a renamed function would
+;; test nothing, and nobody would hear of it. Asked before a program is written.
+(doseq (template templates)
+  (let (source (-> template
+                 (string/replace "$" "[1]")
+                 (string/replace "^" "[1]")
+                 (string/replace "%" "v0"))
+        unbound (seq/find (reflect/check-string-structured source)
+                  (fn (warning) (= (:category warning) :unbound))))
+    (when unbound (error "generator: " template ": " (:message unbound)))))
 
 (write-each "et" program)

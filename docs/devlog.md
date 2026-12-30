@@ -5836,3 +5836,7 @@ of; a generator runs from `scripts/fuzz`. 2,520 programs over three seeds are by
 
 **2026-12-30 — KI-493: a type with an exception in one of its members can be written.** `reflect/expr-type` shows `(or nil (and string (not "")))`
 where it showed the display form.
+
+**2026-12-30 — what a hint for a foreign name quotes is checked.** The hint for `some?` gave `any?` its arguments the old way round, and others
+named `even?`, `disj`, `filter`, `seq/lremove` and `require`. A test reads every quoted piece of code with the checker. The type fuzzer called
+three renamed functions as well, which tested nothing; it now asks the checker about its templates before it writes a program.
