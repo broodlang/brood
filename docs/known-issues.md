@@ -125,6 +125,7 @@ Each closed row's full section is `## KI-N` in [archive/known-issues-closed.md](
 
 | # | What | Status |
 |---|---|---|
+| KI-482 | **Two connected nodes paused together dropped their link when they went on** (a paused container or virtual machine, longer than about 6 s) | ✅ **fixed** 2026-12-30, found by a probe. Guard: `a_link_outlives_a_pause_of_both_its_nodes` |
 | KI-481 | **A function could read another's text as its own constant**, or the program abort, after a cycle of the shared region, when two processes had called it for the first time at once | ✅ **fixed** 2026-12-30, on `main` for three hours. Guard: `a_function_raced_by_many_processes_keeps_its_literals` |
 | KI-480 | **A decimal, ratio or bytes literal could read freed memory** when a cycle of the shared region completed while the function holding it ran | ✅ **fixed** 2026-12-29, found by reading, not met in a program. Guard: `a_literal_of_any_kind_read_after_a_cycle_is_itself` |
 | KI-479 | **A module that builds large data could take minutes to load where it needs seconds**, when a cycle of the shared region began during the load | ✅ **fixed** 2026-12-29: one build of a game in two took over six minutes and not two. Guard: `an_open_load_that_pins_the_drain_is_walked_once` |

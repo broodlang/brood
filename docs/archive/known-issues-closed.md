@@ -5,6 +5,23 @@ guard. The index, the filing rules and any open entry live in [known-issues.md](
 
 ---
 
+## KI-482 — A node paused with its peer declared the peer dead on waking ✅ fixed 2026-12-30
+
+**Symptom.** Two linked nodes stopped for 8 s and started again: `[:nodedown …]` on a healthy link, and calls over it timed out. Not
+reported from a program; a paused container or virtual machine, or a `SIGSTOP`, does it. (A laptop's sleep does not: the clock stops too.)
+
+**Cause.** The heartbeat thread compared the time of the last frame with the clock. After a pause the first tick found 8 s of silence, past
+`DOWN_AFTER`, and shut the link down before it had read or asked anything.
+
+**Fix.** A tick that comes a whole interval late means this node was itself stopped, and the silence so far is no evidence: the watch starts
+again (`watched_since` in `dist/heartbeat.rs`). A peer that is really gone is found 6 s later. When only one of the two is paused the other
+still, rightly, drops it.
+
+**Why it survived.** The node tests kill, disconnect and restart peers, and none stops one. Load does not show it: with 24 to 120 busy threads on
+12 cores no link dropped and the slowest remote call took 34 ms.
+
+**Guard.** `a_link_outlives_a_pause_of_both_its_nodes` (`crates/cli/tests/distribution.rs`), red with the watch never started again.
+
 ## KI-481 — Native code adopted from another copy read literals nobody moved ✅ fixed 2026-12-30
 
 **Symptom.** CI's suite with contracts armed: two documented examples of `map` raised `parameter: expected a symbol, got string ("output")`.

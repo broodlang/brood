@@ -343,7 +343,8 @@ across reconnects.
 Two new wire frames — **`Ping`** and **`Pong`** (5 bytes each) — plus a single
 shared **heartbeat thread** started lazily on the first link. Every
 `HEARTBEAT_INTERVAL` (2 s) it snapshots `NODES` under the read lock and, for each
-link, either declares it **down** (silent past `DOWN_AFTER` = 6 s) by
+link, either declares it **down** (silent past `DOWN_AFTER` = 6 s, not counting
+silence from before this node was itself stopped, KI-482) by
 `shutdown`ing the socket, or sends a `Ping`. The peer's reader answers with a
 `Pong`. Every inbound frame — `Send`, `Ping`, or `Pong` — refreshes the link's
 `last_seen` atomic, so an idle-but-alive link stays healthy on its heartbeats and

@@ -5770,3 +5770,6 @@ quiet machine pays 4 %. `scripts/busy-probe.sh` measures it.
 cycle of the shared region waited until its message came. It now answers from the wait, 20 times a second, as a root does (KI-474's rule for
 `nest` commands, `report_blocked_wait_liveness`), and what it holds of the draining generation is copied out for it. Guard:
 `a_process_blocked_under_a_native_frame_answers_a_drain` (`runtime_collector.rs`), red without the answer and without the copy.
+
+**2026-12-30 — A link outlives a pause of both its nodes (KI-482).** A node that was itself stopped, as in a paused container, no longer counts that
+time as its peer's silence.

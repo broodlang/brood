@@ -3302,3 +3302,64 @@ fn a_node_of_another_minor_dialing_is_refused_naming_both_versions() {
 fn dialing_a_node_of_another_minor_is_refused_naming_both_versions() {
     another_minor_is_refused(false);
 }
+
+/// Two nodes stopped together, as in a paused container or virtual machine, for longer than
+/// the silence that declares a peer dead: neither heard the other because neither ran, and
+/// the link is healthy when they go on.
+#[cfg(unix)]
+#[test]
+fn a_link_outlives_a_pause_of_both_its_nodes() {
+    let _g = port_lock();
+    let dir = std::env::temp_dir().join(format!("brood-dist-pause-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let port_a = free_port();
+    let port_b = free_port();
+    let server = format!(
+        r#"
+(proc/register :echo (self))
+(node/start :a "127.0.0.1:{port_a}" "secret-test-cookie-16+")
+(defn serve () (receive ([:hi from] (do (send from :hello) (serve))) (_ (serve))))
+(serve)
+"#
+    );
+    let ready = dir.join("ready");
+    let client = format!(
+        r#"
+(node/start :b "127.0.0.1:{port_b}" "secret-test-cookie-16+")
+(node/connect "a@127.0.0.1:{port_a}")
+(node/monitor :a@127.0.0.1)
+(file/spit "{}" "ready")
+(receive ([:nodedown _] (throw "the link was declared down")) (after 20000 nil))
+(send {{:name :echo :node :a@127.0.0.1}} [:hi (self)])
+(receive (:hello (io/puts "LINK-OK")) (after 10000 (throw "no answer over the link")))
+"#,
+        ready.display()
+    );
+    let mut a = spawn_brood(&dir, "server.blsp", &server);
+    wait_until_listening(port_a);
+    let b = spawn_brood(&dir, "client.blsp", &client);
+    let asked = Instant::now();
+    while !ready.exists() && asked.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let signal = |name: &str| {
+        let sent = std::process::Command::new("kill")
+            .args([name, &a.id().to_string(), &b.id().to_string()])
+            .status()
+            .expect("kill runs");
+        assert!(sent.success(), "both nodes are there to be signalled");
+    };
+    signal("-STOP");
+    std::thread::sleep(Duration::from_secs(9));
+    signal("-CONT");
+    let out = b.wait_with_output().expect("client finished");
+    let _ = a.kill();
+    let _ = a.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stdout.contains("LINK-OK"),
+        "client failed.\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}"
+    );
+}
