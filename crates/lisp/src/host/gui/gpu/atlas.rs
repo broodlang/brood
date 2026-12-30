@@ -54,7 +54,7 @@ impl GpuWindow {
                     match self.create_texture(ATLAS_SIZE, ATLAS_SIZE, TextureFilter::Nearest) {
                         Ok(made) => made,
                         Err(why) => {
-                            super::not_made(&format!("text, its glyphs' page: {why}"));
+                            self.not_made(&format!("text, its glyphs' page: {why}"));
                             return None;
                         }
                     };

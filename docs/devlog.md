@@ -5787,3 +5787,8 @@ kept as before; among repeated items a change may be shown at another of the equ
 
 **2026-12-30 — A kept-alive connection holds every response to the size limit (KI-484).** A body with no length was read without one, and each piece copied all before
 it: 60 MB took 13.4 s, now 65 ms, and an endless one is a `failure` at `http/*max-response-bytes*`. Trailers stop at `http/*max-head-bytes*`.
+
+**2026-12-30 — A graphics card with no room ends no window (KI-485).** The window's own textures (an app's, a picture's, a page of glyphs) are made inside error scopes:
+one the card refuses is not kept, and the app is told once, `[:display-degraded {:what :texture …}]`. A kernel's library hears which texture or buffer did not fit, with its
+size, and a frame says out of memory before what was refused because of it. `BROOD_GUI_GPU_MEMORY=N` prints each texture of N MB or more a library makes. The guard asks
+for a texture too wide for any card, which takes the same path; a card really out of memory is not in a test.

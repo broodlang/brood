@@ -89,7 +89,7 @@ use run_cache::*;
 use setup::*;
 use shaders::*;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
@@ -254,6 +254,9 @@ pub struct GpuWindow {
     /// (font, glyph, size) → its atlas slot, as `glyphs`.
     px_glyphs: HashMap<cosmic_text::CacheKey, Option<AtlasGlyph>>,
     textures: HashMap<u32, GpuTexture>,
+    /// What the card did not make, each reported once (`not_made`): a picture it has no room
+    /// for is asked for again every frame.
+    not_made: HashSet<String>,
     /// The pictures `[:image …]` ops drew, each uploaded once per size it is drawn at.
     pictures: PictureTextures,
     viewport_layout: wgpu::BindGroupLayout,
@@ -538,7 +541,7 @@ impl GpuWindow {
             Err(why) => {
                 // (what was kept under the handle is not this picture: a sprite of it draws nothing)
                 self.textures.remove(&tex);
-                not_made(&format!("texture {tex}: {why}"));
+                self.not_made(&format!("texture {tex}: {why}"));
                 return;
             }
         };
@@ -549,6 +552,14 @@ impl GpuWindow {
             }
         }
         self.keep_texture(tex, texture, bind_group, filter);
+    }
+
+    /// The card did not make `what`: the window goes on without it, and its app is told, once
+    /// for each (ADR-636).
+    fn not_made(&mut self, what: &str) {
+        if self.not_made.insert(what.to_string()) {
+            crate::host::gui::backend::report_degraded("texture", what, None);
+        }
     }
 
     /// Keep `texture` as the app's texture `tex`.
@@ -610,7 +621,7 @@ impl GpuWindow {
         {
             Ok(made) => made,
             Err(why) => {
-                not_made(&format!("a picture: {why}"));
+                self.not_made(&format!("a picture: {why}"));
                 return None;
             }
         };
@@ -1015,21 +1026,5 @@ fn contrast_exponent(gamma: f32) -> f32 {
         1.0 / gamma.clamp(0.5, 3.0)
     } else {
         1.0
-    }
-}
-
-/// Said once for each thing the card did not make, on standard error: the window goes on
-/// without it.
-fn not_made(what: &str) {
-    static SAID: std::sync::Mutex<Option<std::collections::HashSet<String>>> =
-        std::sync::Mutex::new(None);
-    let mut said = SAID
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if said
-        .get_or_insert_with(Default::default)
-        .insert(what.to_string())
-    {
-        eprintln!("brood: gui: not drawn, {what}");
     }
 }
