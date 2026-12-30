@@ -708,7 +708,11 @@
                      ["POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n" "501"]
                      ["POST / HTTP/1.0\r\nContent-Length: x\r\n\r\n" "400"]
                      ["POST / HTTP/1.0\r\nContent-Length: 2\r\n\r\nhi" "[hi]"]
-                     [["GET /" (bytes 255) " HTTP/1.0\r\n\r\n"] "400"]])
+                     [["GET /" (bytes 255) " HTTP/1.0\r\n\r\n"] "400"]
+                     ["GET\r\n\r\n" "400"]
+                     ["GET /\r\n\r\n" "400"]
+                     ["GET  HTTP/1.0\r\n\r\n" "400"]
+                     ["\r\n\r\n" "400"]])
       (doseq ([payload expected] requests)
         (spawn (send me [:answer expected (includes? (exchange port payload) expected)])))
       (doseq (_ (range (count requests)))

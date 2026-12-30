@@ -5773,3 +5773,7 @@ cycle of the shared region waited until its message came. It now answers from th
 
 **2026-12-30 — A link outlives a pause of both its nodes (KI-482).** A node that was itself stopped, as in a paused container, no longer counts that
 time as its peer's silence.
+
+**2026-12-30 — The HTTP server refuses a request with no request line.** `GET` with no target, a missing version or an empty line was answered as
+`GET /`, since `parse-request` fills in what a program's own text leaves out. From the network it is a 400 now. Found by a probe of bad clients:
+400 silent connections, 200 half requests, 20 that never read 20 MB and 300 that hang up midway left ordinary requests at 3 to 6 ms.
