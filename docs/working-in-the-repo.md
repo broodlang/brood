@@ -18,7 +18,11 @@ launch over an unbound symbol in the entry point's require-closure; `--no-check`
 reader alone over FILEs, or a Claude Code hook payload with `--claude-hook`, ADR-789), `form`
 (`list`/`read`/`replace`/`insert`/`delete` a whole top-level form by name, ADR-789), `ws`, `stdimage`, the
 package manager (`fetch`/`update`/`tree`/`add`/`remove`, ADR-037; `publish`/`search` against
-the hosted `hive` registry, ADR-147/211; `key`, ADR-212), `release` (bundling, ADR-038;
+the hosted `hive` registry, ADR-147/211; `key`, ADR-212), `native` (the native code of
+dependencies, ADR-991), `eval` (one expression with the project loaded), `profile` (a file under
+the sampling profiler, ADR-791), `dap` (a debug adapter, ADR-452), `deploy` (changed files into a
+running program), `move` (definitions to another module), `rename-module`, `deps` (the module graph
+as contexts, ADR-752), `release` (bundling, ADR-038;
 boot-checks the binary it wrote and deletes it on failure; `--no-smoke` opts out), and
 `update-tooling`/`update-brood`.
 

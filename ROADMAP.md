@@ -773,17 +773,6 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
 
 **Still open:**
 
-- [x] **A collection cycle of the shared region resets all native code** (2026-12-28, follow-up to
-      ADR-1030, which records it in full). The cycle moves the code epoch, so every native arm
-      warms up again; a program that discards shared data every frame cycles about once a
-      second. Decided 2026-12-29 (ADR-1031): discarded data gets a space of its own, so a
-      cycle over it moves no function. Built so far: data piles up to 128 MiB, or a sixteenth
-      of a memory limit, before a cycle; the two spaces, so a cycle over discarded data moves
-      no code, and a full cycle leaves live shared data in the data space (2026-12-29). A full
-      cycle takes the compiled functions along (2026-12-29). Left, small: the floor to settle on
-      a quiet machine, and a compaction, which still resets them.
-- [x] **Monitor a remote registered name** — DONE 2026-10-17 (ADR-411): `(monitor {:name :srv
-      :node :a@host})` is resolved by the peer, so `gen/call` by name works across nodes.
 - [ ] **Large-project scaling at 3k-line files** — `docs/large-project-scaling.md` (2026-09-21):
       items 1 and 2 DONE the same day (ADR-380: the module index is a per-file cache, a warm
       `nest run` opens no source file, 3.0 s → 0.15 s; ADR-382 / KI-179: the check cache had
@@ -797,36 +786,6 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       differed and the pool deadlocked on cross-process require cycles. Both were KI-290,
       now closed. Still possible later: schedule by the header require graph, one worker per
       strongly-connected component, so a cycle never spans workers.
-- [x] **Inline `sig` signatures** — DONE 2026-10-22 (ADR-420) as typed parameters,
-      `(defn area (w:number h:number -> number) …)`: the planned `((x int) -> int)` collided
-      with list patterns and `&optional` defaults. `_` marks an open position, and a missing
-      `-> R` keeps the inferred return.
-- [x] **Seq protocol on abilities — the Prim1 half** — DONE: `first`/`rest`/`empty?`/`nth` have
-      routed a record through `Seqable` since 2026-07-29 (`e29ffa39`, never ticked here), and
-      `Counted` (op `->count`) shipped 2026-10-22: `count` and `empty?` consult it, so a queue
-      answers both in O(1).
-- [x] **Stateful transducer stages** — DONE 2026-10-22 (ADR-421): each `transduce` run owns
-      one table, a stateful stage takes a slot in it (`seq/stage-slot`), and the run drops it
-      on every exit; `seq/xtake` is built on it. No completion arity.
-- [x] **Rope-level grapheme cursor** — DONE 2026-10-22 (ADR-422): sized against the editor, it
-      turned out to be a correctness fix first — `std/editor`'s motions and deletions (and the
-      line editor's) stepped by CODE POINT, splitting clusters. They step by cluster now, through
-      `text/next-grapheme`/`prev-grapheme` (~0.3 µs a step on a 389k-char rope, no cached
-      segmentation needed) and the string pair.
-- [x] **A plain `assert`** — DONE 2026-10-16: a prelude macro, `(assert test message…)`, raises
-      naming the form and returns the test's value (`docs/language.md` § Errors).
-- [x] **Concurrency teaching note** — DONE 2026-10-16: `docs/brood-for-claude.md` "Parallelising
-      a step-by-step simulation" (tiling + halo exchange, not a fan-out per generation), with
-      `examples/life_bands.blsp` as the worked version, checked against the serial step.
-- [x] **A module function named like a root macro is silently shadowed by the macro** —
-      DONE 2026-10-23 (ADR-423): the module's own definition wins; macro templates pin their
-      call heads to root (`/when`) so no module captures an expansion; defining a root macro's
-      name warns unless declared `(:shadow name)`.
-- [x] **A failing module load is slow** — DONE 2026-10-24: not recompilation but an exponential
-      reload. The header pre-pass swallowed a dependency's failure and the header loaded it
-      again, at every level: the bottom of a 13-deep failing chain loaded 4 096 times (3.4 s);
-      now once (0.05 s). The pass records the failure (`*require-failed*`) and the header
-      re-raises it (ADR-426's correction, `tests/require_failure_test.blsp`).
 - [ ] **Perf levers parked in `docs/compute-frontier.md`** — unboxed arrays (`matmul`), and a
       fast frame for the VM `dispatch` computed-head branch (`pipeline`). Re-profiled 2026-10-23 at the
       benchmark's default size: `pipeline` is dominated by fixed costs (macroexpansion, JIT
@@ -840,7 +799,6 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
       and two boxed floats take one test: `mandelbrot` −31 %, `nbody` −18 % in instructions.
 
 Moved here from the retired handoff page (2026-12-15):
-
 - [ ] **The checker's speed** — the plan and every measurement are in
       [`docs/checker-speed-plan.md`](docs/checker-speed-plan.md): image answers kept for the run
       (ADR-938) is done, typing each form once is begun (ADR-940, 941), and a form's call sites are
@@ -880,13 +838,6 @@ Moved here from the retired handoff page (2026-12-15):
       bedit 19.7 → 3.7 s). What a wide edit costs is now the checker itself, the item above, and the
       reload of what read the edited module at load: 166 modules of bedit for one line in `model`
       (a new name adds only the modules it can reach, ADR-996). Registry rows another module wrote reload a module whose load read them, when they moved (ADR-964, amended 2026-12-22).
-- [x] **Coverage gaps downstream** — DONE 2026-12-22. The scene painter and the mesh relay left brood
-      with ADR-992 (b3d draws its own scenes; `gpu_scene.rs` is gone). What GPU code stays, the
-      kernel table (`gpu-table`'s `same_picture`) and the GPU's text ink (`gpu_ink`), still skips
-      where there is no adapter, which is every CI runner; `make test-gpu` runs those tests with
-      `BROOD_REQUIRE_GPU=1`, which turns that skip into a failure, so a machine with a GPU can say it
-      drew them (8 of 8 on whklat's Intel UHD). Before moving `B3D_REF`, run `make smoke-b3d` on the
-      new commit and read its exit status.
 - [ ] **Language features waiting for a trigger** — view patterns (the candidates list below),
       function modifiers (`docs/deferred.md` §11), parametric abilities.
 
@@ -894,6 +845,56 @@ Moved here from the retired handoff page (2026-12-15):
 > carried forward. Three of this list's claims had gone stale in the reader's favour — an
 > item recorded as open can be *fixed* and still read as work, which is its own cost.
 
+**Was on that list, and is done:**
+
+- [x] **A collection cycle of the shared region resets all native code** (2026-12-28, follow-up to
+      ADR-1030, which records it in full). The cycle moves the code epoch, so every native arm
+      warms up again; a program that discards shared data every frame cycles about once a
+      second. Decided 2026-12-29 (ADR-1031): discarded data gets a space of its own, so a
+      cycle over it moves no function. Built so far: data piles up to 128 MiB, or a sixteenth
+      of a memory limit, before a cycle; the two spaces, so a cycle over discarded data moves
+      no code, and a full cycle leaves live shared data in the data space (2026-12-29). A full
+      cycle takes the compiled functions along (2026-12-29). Left, small: the floor to settle on
+      a quiet machine, and a compaction, which still resets them.
+- [x] **Monitor a remote registered name** — DONE 2026-10-17 (ADR-411): `(monitor {:name :srv
+      :node :a@host})` is resolved by the peer, so `gen/call` by name works across nodes.
+- [x] **Inline `sig` signatures** — DONE 2026-10-22 (ADR-420) as typed parameters,
+      `(defn area (w:number h:number -> number) …)`: the planned `((x int) -> int)` collided
+      with list patterns and `&optional` defaults. `_` marks an open position, and a missing
+      `-> R` keeps the inferred return.
+- [x] **Seq protocol on abilities — the Prim1 half** — DONE: `first`/`rest`/`empty?`/`nth` have
+      routed a record through `Seqable` since 2026-07-29 (`e29ffa39`, never ticked here), and
+      `Counted` (op `->count`) shipped 2026-10-22: `count` and `empty?` consult it, so a queue
+      answers both in O(1).
+- [x] **Stateful transducer stages** — DONE 2026-10-22 (ADR-421): each `transduce` run owns
+      one table, a stateful stage takes a slot in it (`seq/stage-slot`), and the run drops it
+      on every exit; `seq/xtake` is built on it. No completion arity.
+- [x] **Rope-level grapheme cursor** — DONE 2026-10-22 (ADR-422): sized against the editor, it
+      turned out to be a correctness fix first — `std/editor`'s motions and deletions (and the
+      line editor's) stepped by CODE POINT, splitting clusters. They step by cluster now, through
+      `text/next-grapheme`/`prev-grapheme` (~0.3 µs a step on a 389k-char rope, no cached
+      segmentation needed) and the string pair.
+- [x] **A plain `assert`** — DONE 2026-10-16: a prelude macro, `(assert test message…)`, raises
+      naming the form and returns the test's value (`docs/language.md` § Errors).
+- [x] **Concurrency teaching note** — DONE 2026-10-16: `docs/brood-for-claude.md` "Parallelising
+      a step-by-step simulation" (tiling + halo exchange, not a fan-out per generation), with
+      `examples/life_bands.blsp` as the worked version, checked against the serial step.
+- [x] **A module function named like a root macro is silently shadowed by the macro** —
+      DONE 2026-10-23 (ADR-423): the module's own definition wins; macro templates pin their
+      call heads to root (`/when`) so no module captures an expansion; defining a root macro's
+      name warns unless declared `(:shadow name)`.
+- [x] **A failing module load is slow** — DONE 2026-10-24: not recompilation but an exponential
+      reload. The header pre-pass swallowed a dependency's failure and the header loaded it
+      again, at every level: the bottom of a 13-deep failing chain loaded 4 096 times (3.4 s);
+      now once (0.05 s). The pass records the failure (`*require-failed*`) and the header
+      re-raises it (ADR-426's correction, `tests/require_failure_test.blsp`).
+- [x] **Coverage gaps downstream** — DONE 2026-12-22. The scene painter and the mesh relay left brood
+      with ADR-992 (b3d draws its own scenes; `gpu_scene.rs` is gone). What GPU code stays, the
+      kernel table (`gpu-table`'s `same_picture`) and the GPU's text ink (`gpu_ink`), still skips
+      where there is no adapter, which is every CI runner; `make test-gpu` runs those tests with
+      `BROOD_REQUIRE_GPU=1`, which turns that skip into a failure, so a machine with a GPU can say it
+      drew them (8 of 8 on whklat's Intel UHD). Before moving `B3D_REF`, run `make smoke-b3d` on the
+      new commit and read its exit status.
 - [x] **Examples.** DONE 2026-10-23 — `audit/exampleless` is **0**: the last 120 (Rust builtins, `defrecord`-generated constructors/accessors — now generated with an illustration — and ability ops) carry one. 2026-10-22 (later): illustrations (` ;=> `, read and callee-checked, not
       run) cover the functions whose results depend on the world — ~550 added; with every
       module loaded `audit/exampleless` is **120**, nearly all Rust builtins (docs in `crates/`)
