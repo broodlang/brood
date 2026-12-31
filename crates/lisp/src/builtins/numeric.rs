@@ -476,12 +476,16 @@ pub(crate) fn num_to_f64(heap: &Heap, who: &str, v: Value) -> Result<f64, LispEr
 /// `BigInt` — both operands promote to `num_bigint::BigInt`, `big_op` computes,
 /// and the result demotes through [`Heap::int_from_bigint`] (so it comes back as
 /// an `Int` whenever it fits). A float operand keeps the old `f64` path.
+///
+/// Inlined into its three callers, so each operator calls its own `*_op` directly: as one shared
+/// copy, reached through the function pointers, a decimal `+` costs 60 instructions more.
+#[inline(always)]
 pub(super) fn num_bin(
     heap: &mut Heap,
     args: &[Value],
     who: &str,
     int_op: fn(i64, i64) -> Option<i64>,
-    big_op: fn(num_bigint::BigInt, num_bigint::BigInt) -> num_bigint::BigInt,
+    big_op: fn(&num_bigint::BigInt, &num_bigint::BigInt) -> num_bigint::BigInt,
     dec_op: fn(bigdecimal::BigDecimal, bigdecimal::BigDecimal) -> bigdecimal::BigDecimal,
     // `None` when the ideal exponent leaves i64 — `*` adds the operand scales, and
     // `(* (decimal/of "1e-5000000000000000000") …)` overflowed that add (a debug panic,
@@ -497,15 +501,13 @@ pub(super) fn num_bin(
             // Overflowed i64 — redo in BigInt and demote (route through the
             // normalizer for one code path; here the result is out of range).
             None => {
-                let r = big_op(num_bigint::BigInt::from(x), num_bigint::BigInt::from(y));
+                let r = big_op(&num_bigint::BigInt::from(x), &num_bigint::BigInt::from(y));
                 Ok(heap.int_from_bigint(r))
             }
         },
         // At least one BigInt, both integers: promote both, compute, demote.
         _ if is_integer(a) && is_integer(b) => {
-            let x = heap.as_bigint(a).expect("integer");
-            let y = heap.as_bigint(b).expect("integer");
-            let r = big_op(x, y);
+            let r = big_op(&heap.bigint_ref(a), &heap.bigint_ref(b));
             Ok(heap.int_from_bigint(r))
         }
         // A ratio operand, and the other is rationalizable-exact (Int/BigInt/Ratio/

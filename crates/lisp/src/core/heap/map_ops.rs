@@ -1087,6 +1087,15 @@ impl Heap {
         }
     }
 
+    /// The integer `v` (`Int`/`BigInt`) to compute with, a bignum lent and not copied —
+    /// panics on anything else.
+    pub(crate) fn bigint_ref(&self, v: Value) -> std::borrow::Cow<'_, num_bigint::BigInt> {
+        match v.unpack() {
+            ValueRef::BigInt(id) => std::borrow::Cow::Borrowed(self.bigint(id)),
+            _ => std::borrow::Cow::Owned(self.bigint_of(v)),
+        }
+    }
+
     /// Like [`as_bigint`](Self::as_bigint) but for a context that already knows
     /// `v` is an integer (`Int`/`BigInt`) — panics otherwise. Used by
     /// `value_cmp`'s integer arms, which match-guard on integer-ness first.

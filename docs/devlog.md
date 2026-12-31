@@ -5891,3 +5891,8 @@ short ones 1,800 to 1,360 (cross-multiplied in an `i128`). A bignum hashes by it
 **2026-12-31: a passing assertion is `true`.** `is`, `refute`, `assert=`, `assert-error` and `check-property` answered nil, so `(and (is a) (is b))`
 ended at its first and an `every?` predicate at its first element, and the test passed: 49 assertions in 31 places of `tests/` had never run. All of
 them hold. The five answer `true` now, so such a test does what it says.
+
+**2026-12-31: arithmetic on large integers lends its operands.** `+`, `-` and `*` copied both bignums before computing. They borrow them now
+(`Heap::bigint_ref`): on 30-digit operands `+` 1,700 → 1,467 instructions, `*` 2,133 → 1,750, ten runs of 10,000 Fibonacci steps 195M → 164M.
+`num_bin` is inlined into its three callers by request: the change alone had made it one shared copy, and a decimal `+` 60 instructions dearer. The same
+lending for decimals gained nothing and was dropped.
