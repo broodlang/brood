@@ -96,6 +96,19 @@ impl GradualTy {
         self.consistent_with_mode(expected, false)
     }
 
+    /// Is this a computed value somebody said can be a failure, where `expected` takes none?
+    /// Reported in both modes (see [`consistent_with_mode`](Self::consistent_with_mode)).
+    pub(crate) fn may_be_an_unguarded_failure(&self, expected: &Ty) -> bool {
+        let failure = Ty::of(Tag::Failure);
+        self.dynamic
+            && expected.is_disjoint(&failure)
+            && self
+                .bound
+                .terms_vec()
+                .into_iter()
+                .any(|term| !term.is_known_only_by_exclusion() && !term.is_disjoint(&failure))
+    }
+
     /// [`consistent_with`](Self::consistent_with) with the **strict** switch (`nest check
     /// --strict`). Strict mode keeps the dynamic reading only for the genuinely unknown —
     /// a bare `dynamic()` (`any`) — and checks a dynamic value whose bound is anything

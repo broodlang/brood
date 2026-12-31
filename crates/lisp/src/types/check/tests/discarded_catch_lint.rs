@@ -121,6 +121,12 @@ fn an_unguarded_failure_is_reported_wherever_it_flows() {
                     warnings[0].starts_with(expected),
                     "strict {strict}: {source}\n{warnings:?}"
                 );
+                // The reason is the failure in both modes, not a flag that may be off.
+                assert!(
+                    warnings[0].ends_with("(`failure?` tells one)")
+                        && !warnings[0].contains("--strict"),
+                    "strict {strict}: {source}\n{warnings:?}"
+                );
             }
         }
     }

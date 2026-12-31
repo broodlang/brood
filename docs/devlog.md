@@ -5879,3 +5879,7 @@ written out digit by digit: `=` 2,270 to 440, a map lookup by a decimal key 4,59
 "vacuous" and passed; `host` reaches its `receive` through a computed head now, and a run that sees no blocked worker fails. The checker's
 `zz_probe_failure` printed what an unguarded failure draws and asserted nothing; it asserts it now. No other kernel or tool test says of itself that it
 proves nothing.
+
+**2026-12-31: an unhandled failure says that it is one.** `nest check` gave the reason "under --strict every value of a known type must fit, and failure
+would not" for a value that may be a failure, though it reports those without `--strict` too. It says "it may be a failure, which has to be handled
+first (`failure?` tells one)" now, in both modes.

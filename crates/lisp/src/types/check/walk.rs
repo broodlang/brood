@@ -276,9 +276,14 @@ fn check_arg_against_param(
 /// one was read by inclusion, either because its type is precise (a literal, a declared
 /// parameter, integer-closed arithmetic) or because `--strict` reads every positively-known
 /// type that way; the suffix says which, and names the values that would not fit.
+/// A failure is reported in both modes (ADR-316), so its reason is its own.
 pub(crate) fn inclusion_reason(arg: &GradualTy, param: &Ty, whose: &str) -> String {
     if arg.bound.is_disjoint(param) {
         return String::new();
+    }
+    if arg.may_be_an_unguarded_failure(param) {
+        return " — it may be a failure, which has to be handled first (`failure?` tells one)"
+            .to_string();
     }
     let reading = if arg.dynamic {
         "under --strict every value of a known type must fit"

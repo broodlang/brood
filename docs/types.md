@@ -184,7 +184,9 @@ parameter or a literal cannot change under you, so it is held to every value it 
   `takes-int: argument 1 expects int, got number (x) — the argument's type is precise, so
   every value must fit, and float | decimal | ratio would not`. Under `--strict` the
   reason reads `under --strict every value of a known type must fit`. A disjoint report
-  carries no reason: none of its values fit.
+  carries no reason: none of its values fit. A computed value that may be a failure where
+  none is taken is reported in both modes, and says that: `it may be a failure, which has to
+  be handled first`.
 - In the editor, hovering an argument (or the head of a call passed as one) shows its type
   and its reading: `` `int | bool` — dynamic: reported only if no value of it fits the
   parameter ``. The query is `types::check::arg_gradual_at`.
