@@ -249,6 +249,19 @@ the bytes live (ADR-211); pass nil for a hosted publish. When the release is sig
                    with-source))
     (encoding/base64-encode (json/encode with-sig))))
 
+(defn- require-publishable (token)
+  "Raise unless the project that is loaded can be published with the auth `token`: it has a name
+no standard-library module owns, and a version."
+  (when (nil? project/*name*) (error "package: project has no :name"))
+  (when (reflect/reserved-package-name? project/*name*)
+    (error "package: cannot publish — the project name '"
+      project/*name* "' is reserved by the standard library (it owns the '" project/*name*
+      "' module namespace); rename the project"))
+  (when (nil? project/*version*)
+    (error "package: nothing to publish — the project has no :version"))
+  (when (or (nil? token) (= token ""))
+    (error "package: publishing needs an auth token — set $HIVE_TOKEN (or :registry-token in ~/.config/brood/config.blsp)")))
+
 (defn publish (& opts)
   "Publish the current project's release to the registry. Two shapes, chosen by `opts` (a
 plist): with no `:source-url`, build a source tarball and POST it (with its sha256) — the
@@ -265,17 +278,7 @@ published is refused. Backs `nest publish`.
     (package/package-in-project (fn (root)
                                   (let (base (package-registry/base-url index)
                                         token (package-registry/token))
-                                    (when (nil? project/*name*)
-                                      (error "package: project has no :name"))
-                                    (when (reflect/reserved-package-name? project/*name*)
-                                      (error "package: cannot publish — the project name '"
-                                        project/*name*
-                                        "' is reserved by the standard library (it owns the '"
-                                        project/*name* "' module namespace); rename the project"))
-                                    (when (nil? project/*version*)
-                                      (error "package: nothing to publish — the project has no :version"))
-                                    (when (or (nil? token) (= token ""))
-                                      (error "package: publishing needs an auth token — set $HIVE_TOKEN (or :registry-token in ~/.config/brood/config.blsp)"))
+                                    (require-publishable token)
                                     (if (and source-url (not (= source-url "")))
                                       (registry-publish-external base token source-url)
                                       (registry-publish-hosted root base token)))))))
@@ -349,7 +352,8 @@ published is refused. Backs `nest publish`.
     (cond
       (= level "major") (str (inc major) ".0.0")
       (= level "minor") (str major "." (inc minor) ".0")
-      else (str major "." minor "." (inc patch)))))
+      (= level "patch") (str major "." minor "." (inc patch))
+      else (error "package: cannot bump by '" level "' (expected patch, minor or major)"))))
 
 (defn- package-manifest-bump-version (src level)
   "`[new-version new-src]`: manifest `src` with the `(project …)` form's OWN top-level
@@ -394,9 +398,11 @@ top-level key, never a dependency's `:version`. `level` is \"patch\" (default), 
 
 (defn release (level & opts)
   "`nest publish --bump LEVEL`: bump the project's own version, commit the bump, then publish.
-Stops with an error — publishing nothing — when the bump cannot be committed.
+Stops with an error — publishing nothing — when the bump cannot be committed, and before the
+bump when the project could not be published anyway: a retry would bump it a second time.
 
     (package-publish/release \"patch\")   ;~> the bump committed, then the release published"
+  (package/package-in-project (fn (_) (require-publishable (package-registry/token))))
   (package-release-in (project/require-root "package")
     level
     (fn () (apply publish opts))))
@@ -406,6 +412,14 @@ Stops with an error — publishing nothing — when the bump cannot be committed
     (package-git-or-error root "git add" "add" "project.blsp")
     ;; A failed commit leaves the bumped project.blsp in the tree for the user to commit
     ;; or revert; nothing is published.
-    (package-git-or-error root "git commit" "commit" "-q" "-m" (str "release: v" version))
+    ;; the manifest alone: what else is staged is the user's, and no part of the release
+    (package-git-or-error root
+      "git commit"
+      "commit"
+      "-q"
+      "-m"
+      (str "release: v" version)
+      "--"
+      "project.blsp")
     (io/puts (str "package: bumped to v" version))
     (publish-thunk)))

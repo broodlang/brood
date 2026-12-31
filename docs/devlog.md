@@ -5937,3 +5937,6 @@ refuses a name that is no dependency, `nest doctest` names a file it cannot read
 
 **2026-12-31: `nest new` asks before it overwrites a file (ADR-1038).** One question for each file that is there and differs; enter, and nobody to answer, keep it.
 It overwrote them all before, and said so afterwards.
+
+**2026-12-31: `nest publish --bump` checks first and commits only its own change (KI-503).** An unknown level is refused, where it was taken for a patch; a missing
+token is found before the bump is committed; and what else is staged stays out of the release commit.

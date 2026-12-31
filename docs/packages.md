@@ -451,7 +451,7 @@ Each is a one-liner from the Rust shell into Brood policy:
 | `nest tree`                              | Print the resolved dep tree (root → direct → transitive). |
 | `nest new NAME --from SOURCE`           | Scaffold from a template the package at SOURCE (path, git URL or registry name) declares in `:templates`; `--template` picks one (ADR-424). |
 | `nest publish [<base-url>]`              | Build a source tarball and POST it (token-authed) to the hosted registry; releases are immutable (ADR-147/211). Signs the checksum when a signing key exists (ADR-212). |
-| `nest publish --bump LEVEL`              | Raise the manifest's `:version` by `LEVEL` (`major`, `minor`, `patch`), then publish. |
+| `nest publish --bump LEVEL`              | Raise the manifest's `:version` by `LEVEL` (`major`, `minor`, `patch`), commit that file alone, then publish. When the registry refuses or cannot be reached, the bump is committed already: publish again without `--bump`. |
 | `nest publish --source-url URL`          | Publish an **external** release instead: fetch URL once to compute its checksum, then POST metadata only. The registry records the URL; downloaders re-verify the bytes they fetch from it (ADR-211). |
 | `nest search <term> [<base-url>]`        | Search the registry by name/description via its JSON API (ADR-147/211). `--enhances APP` keeps only packages that plug into that application. |
 | `nest key gen [--force]`                 | Generate an ed25519 signing keypair, write the private key 0600 to `~/.config/brood/signing-key.blsp`, print the public key. `--force` replaces an existing key (invalidating signatures made with the old one). Signing is opt-in (ADR-212). |

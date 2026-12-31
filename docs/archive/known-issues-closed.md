@@ -16,6 +16,16 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-503 — `nest publish --bump` committed or released what it should not ✅ fixed 2026-12-31
+
+**Symptom.** Three, found by hand against a stand-in registry. `--bump banana` published a patch release. Without a token, `--bump patch` committed the bump and
+then refused, so the retry with a token skipped a version. A file staged for something else went into the commit "release: v…", and so into the release.
+
+**Cause.** `semver-bump` took every level but `major` and `minor` for `patch`; `release` bumped before `publish` checked anything; the commit named no path.
+
+**Fix.** `require-publishable` (`std/tool/package-publish.blsp`) runs before the bump too, an unknown level is an error, and `git commit` names `project.blsp`.
+A registry that refuses or cannot be reached still leaves the bump committed: publish again without `--bump`. Guards: `publish_command.rs`, one for each.
+
 ## KI-502 — a renamed or moved entry point left a project that does not start ✅ fixed 2026-12-31
 
 **Symptom.** With `:main shop`, `nest rename-module shop store` said what it changed, exit 0; the next `nest run` said "`:main` names module 'shop', which
