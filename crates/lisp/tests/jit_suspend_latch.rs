@@ -125,9 +125,8 @@ fn an_arm_hosting_a_parked_receive_latches_and_later_parks_capture() {
 /// process reads `jit_code` at its first dispatch and sees `BAILED`; this one has called the
 /// arm natively many times before the first park.
 ///
-/// It does not cover `vm_fast_link_clear_site` in the latch path: without that line it passes
-/// (2026-12-31). Only a native caller holds a link, and one that encloses a blocked `receive`
-/// is latched as well (`blame_enclosing_gateway`), its links with it.
+/// The call sites' fast links to the latched native stay: only a native caller follows one, and
+/// one that encloses a blocked `receive` is latched as well (`blame_enclosing_gateway`).
 #[test]
 fn a_long_lived_process_stops_blocking_after_the_latch() {
     if ceiling_below_native() {

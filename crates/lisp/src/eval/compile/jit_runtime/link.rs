@@ -140,13 +140,9 @@ pub(crate) fn jit_latch_dirty_blocked(
     epoch: u64,
 ) {
     blame_enclosing_gateway(heap);
-    // Shed THIS site's fast link first, unconditionally: the latch stores `BAILED`
-    // into `arm.jit_code`, but the FastLink mirror's hit path (and the raw load JIT'd
-    // callers emit) never re-reads `jit_code` — so without this, a long-lived process
-    // whose site is already populated keeps entering the latched native and parking
-    // dirty forever. The IC bases were restored above, so `site` resolves against the
-    // caller's block exactly as the lookup that entered here did.
-    heap.vm_fast_link_clear_site(site);
+    // This site's fast link keeps naming the latched native, and that costs nothing: only
+    // native code follows a link, and a `receive` under a native caller blocks its worker
+    // whether the callee runs native or not. What heals is the caller's own latch, above.
     let scanned = jit_arm_for_code(code as *const u8);
     if let Some(arm) = scanned.or_else(|| {
         heap.vm_call_ic_probe(site, head, argc as u32, epoch)
@@ -350,8 +346,7 @@ pub(crate) fn debug_check_fast_link_mirror(
         // moved on (a rebind landed after the IR's raw load), is gone (a clear), or names an
         // arm DEMOTED since the mirror was published — `BAILED` by the deopt-thrash latch,
         // `null`/`QUEUED` by ADR-372's re-lowering. A demotion leaves the mirror in place by
-        // design (`vm_fast_link_clear_site`: the old native is still valid code, it only
-        // deopts), so the entry refusing to link it is not a desync. Without this clause the
+        // design (the old native is still valid code), so the entry refusing to link it is not a desync. Without this clause the
         // check fired deterministically on `jit::type_mixed_join_edges_stay_exact`, whose
         // `code` arm latches after sixteen deopts while `work`'s site still mirrors it.
         // Or the callee's stamp moved past the mirror's epoch: an entry that finds its code

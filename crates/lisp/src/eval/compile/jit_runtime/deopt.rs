@@ -733,8 +733,7 @@ fn latch_thrashing_arm(heap: &Heap, arm: &CompiledArm, deopts: u32) {
         "deopt-thrash-latched:{}",
         DeoptReason::describe(heap.jit_deopt_reason())
     ));
-    // The callers' fast-link mirror never re-reads `jit_code` (see
-    // `vm_fast_link_clear_site`), so a JIT'd caller holding a link would keep
+    // The callers' fast-link mirror never re-reads `jit_code`, so a JIT'd caller holding a link would keep
     // entering the latched native — and deopting — on every call. Clear them, as the
     // untried reset does; the callers re-probe and find BAILED.
     unlink_arm(heap, arm, codes);

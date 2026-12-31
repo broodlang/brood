@@ -5896,3 +5896,8 @@ them hold. The five answer `true` now, so such a test does what it says.
 (`Heap::bigint_ref`): on 30-digit operands `+` 1,700 → 1,467 instructions, `*` 2,133 → 1,750, ten runs of 10,000 Fibonacci steps 195M → 164M.
 `num_bin` is inlined into its three callers by request: the change alone had made it one shared copy, and a decimal `+` 60 instructions dearer. The same
 lending for decimals gained nothing and was dropped.
+
+**2026-12-31: the suspend latch no longer clears the call site's fast link.** `jit_latch_dirty_blocked` emptied the link its native caller had followed, so
+that the next call would not enter the latched native. Only native code follows a link (the VM's direct call asks the arm for installed code), and a
+`receive` under a native caller blocks its worker whichever tier the callee runs on, so the clear prevented nothing; what heals is the caller's own latch.
+`vm_fast_link_clear_site` is gone. No change in behaviour.

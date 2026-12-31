@@ -1467,11 +1467,9 @@ impl Heap {
         // or a recompile bumps the epoch).
         //
         // A NATIVE flat cell (`vm_fast_link_publish_native`: `nslots == u32::MAX`, `code` a
-        // builtin's fn pointer) is NOT a Brood link and must miss here. The IR never reaches
-        // this probe for one — it branches to the native trampoline on the marker first —
-        // but the VM's direct call (`exec_chunk`'s `Inst::Call`) has no pre-check, and would
-        // run a builtin's fn pointer as an arm with a 4-billion-slot frame. Refused here so
-        // every caller is safe by construction.
+        // builtin's fn pointer) is NOT a Brood link and must miss here: run as an arm it would
+        // get a 4-billion-slot frame. The IR branches to the native trampoline on the marker
+        // before it reaches this probe; refused here so every caller is safe by construction.
         {
             let fls = self.vm_fast_links.borrow();
             if let Some(fl) = fls.get(abs)
@@ -1746,8 +1744,7 @@ impl Heap {
     /// landed since and waits for the entry that swaps it in (`needs_tier_entry`; this
     /// process clears such links on its next driver entry), `None` with no entry.
     /// The debug cross-check's third legitimate reason for a mirror the entry refuses: a
-    /// demotion never clears the mirror (`vm_fast_link_clear_site`'s doc — the old native is
-    /// still valid code, it only deopts), so the mirror outlives the entry's willingness to
+    /// demotion need not clear the mirror (the old native is still valid code), so the mirror outlives the entry's willingness to
     /// link it until an epoch bump or a targeted invalidation.
     #[cfg(all(feature = "jit", debug_assertions))]
     pub fn vm_call_ic_entry_native_installed(&self, site: u32) -> Option<bool> {
@@ -1997,22 +1994,6 @@ impl Heap {
             if fl.code != 0 && codes.contains(&fl.code) {
                 *fl = FastLink::EMPTY;
             }
-        }
-    }
-
-    /// Clear ONE call site's [`FastLink`] mirror slot (relative `site`, resolved against
-    /// the current IC base like every probe). For the suspend-host latch: a latched arm's
-    /// `jit_code` goes `BAILED`, but the mirror's hit path — and the raw load emitted into
-    /// JIT'd callers — never consult `jit_code`, so an already-populated slot keeps
-    /// steering a LONG-LIVED process into the latched native until an epoch bump. The
-    /// gateway that latches clears the one site it was entered through; other sites to
-    /// the same arm converge the same way, each on its own next parked receive.
-    #[cfg(feature = "jit")]
-    pub(crate) fn vm_fast_link_clear_site(&self, site: u32) {
-        let abs = (self.cur_ic_base.get() + site) as usize;
-        let mut fls = self.vm_fast_links.borrow_mut();
-        if let Some(fl) = fls.get_mut(abs) {
-            *fl = FastLink::EMPTY;
         }
     }
 
