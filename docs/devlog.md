@@ -5934,3 +5934,6 @@ every package sits in one directory. The lock records such a path from the root.
 
 **2026-12-31: every `nest` command and flag, run by hand in a small project (KI-501, KI-502).** `nest doc MODULE` finds the project's modules, `nest update`
 refuses a name that is no dependency, `nest doctest` names a file it cannot read, and the manifest's `:main` follows a rename or a move of the entry point.
+
+**2026-12-31: `nest new` asks before it overwrites a file (ADR-1038).** One question for each file that is there and differs; enter, and nobody to answer, keep it.
+It overwrote them all before, and said so afterwards.

@@ -136,7 +136,7 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
                        ["--check-boot" "--no-check"]]
           :no-positional-with ["--check-boot"]
           :run (fn (options) (run-run options))}
-   "new" {:about "Scaffold a new project: NAME becomes the directory and the manifest's `:name` (`.` scaffolds into the current directory). `--template` picks the starter code; an unknown name lists the set. `--from SOURCE` takes the starter from a package instead — a path, a git URL (`url#ref`) or a registry name — whose manifest declares `:templates` (ADR-424); `--template` then names one of those."
+   "new" {:about "Scaffold a new project: NAME becomes the directory and the manifest's `:name` (`.` scaffolds into the current directory). A file that is there already and differs is asked about before it is overwritten, and kept unless the answer is `y`. `--template` picks the starter code; an unknown name lists the set. `--from SOURCE` takes the starter from a package instead — a path, a git URL (`url#ref`) or a registry name — whose manifest declares `:templates` (ADR-424); `--template` then names one of those."
           :flags {"--template" {:value "NAME" :complete "template"}
                   "-t" {:value "NAME" :complete "template"}
                   "--from" "SOURCE"}

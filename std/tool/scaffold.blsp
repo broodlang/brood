@@ -619,8 +619,8 @@ only one, else the one called \"default\"."
 ;; test` *and* `nest run` both pass immediately. Also drops CLAUDE.md +
 ;; docs/brood-for-claude.md (the baked-in language guide) + a
 ;; the .claude/skills/ skills, so the project is self-contained for
-;; AI-assisted editing. Errors on a bad name; an existing folder is reused (its
-;; scaffold files overwritten), not rejected.
+;; AI-assisted editing. Errors on a bad name; an existing folder is reused, and each
+;; file in it that differs from the scaffold's is asked about before it is overwritten.
 (defdyn scaffold/*templates* ["default" "tui-loop" "gen" "editor" "gui"])
 
 ;; The template-specific files, as `[path content]` pairs with `path` relative to the
@@ -648,18 +648,6 @@ only one, else the one called \"default\"."
           ["tests/main_test.blsp" (project-main-test-template actual-name)]
           [(str "tests/" module "_test.blsp") (project-hello-test-template actual-name)]])))
 
-;; Write each `[path content]` under project directory `nm`, creating the directories it
-;; needs; return the written paths, each prefixed with `nm/` (for the summary and the
-;; formatter). The ONE place template files are written, so a file cannot be written
-;; without also being listed.
-(defn- scaffold-write-files (nm files)
-  (map files
-    (fn ([relative content])
-      (let (path (str nm "/" relative))
-        (file/mkdir (path/dirname path))
-        (file/spit path content)
-        path))))
-
 ;; The documents an AI assistant reads in a project, as `[path document]` — the language
 ;; guide and the skills, each baked into the binary (`%builtin-doc`). The ONE list: `nest
 ;; new` writes it and `nest update-tooling` rewrites it.
@@ -668,12 +656,19 @@ only one, else the one called \"default\"."
     [".claude/skills/writing-brood/SKILL.md" 'writing-brood-skill]
     [".claude/skills/brood-debug/SKILL.md" 'brood-debug-skill]])
 
+(defn- assistant-files ()
+  (map assistant-documents (fn ([path document]) [path (%builtin-doc document)])))
+
 (defn- write-assistant-documents (root)
   "Write every assistant document under project directory `root`; the written paths."
-  (scaffold-write-files root
-    (map assistant-documents (fn ([path document]) [path (%builtin-doc document)]))))
+  (map (assistant-files)
+    (fn ([relative content])
+      (let (path (str root "/" relative))
+        (file/mkdir (path/dirname path))
+        (file/spit path content)
+        path))))
 
-;; Run every generated `.blsp` through the formatter.
+;; A generated `.blsp` as the formatter lays it out.
 ;;
 ;; Templates are built by string concatenation, so their layout is whatever the
 ;; author typed — and it drifted: every template shipped code that `nest format
@@ -683,28 +678,51 @@ only one, else the one called \"default\"."
 ;; template cannot reintroduce the drift, and a change to the formatter's style is
 ;; picked up for free.
 ;;
-;; `file` leaves a file it cannot parse untouched, so a malformed template
-;; degrades to "written as-is" rather than mangled; failures are swallowed because a
-;; cosmetic pass must never break scaffolding.
-(defn- scaffold-format-generated (paths)
-  (doseq (p paths)
-    ;; check-allow :discarded-catch — a cosmetic formatting pass must never break scaffolding
-    (when (string/ends-with? p ".blsp")
-      (check-allow :discarded-catch (try (format/file p) (catch _ nil))))))
+;; Before it is written, not after: what is on disk is compared with it. A text that does
+;; not parse is left as it is, so a malformed template degrades to "written as-is".
+(defn- formatted-content (path content)
+  (if (string/ends-with? path ".blsp")
+    ;; check-allow :discarded-catch — a cosmetic pass must never break scaffolding
+    (check-allow :discarded-catch
+      (try (do (reflect/read-all content) (format/source content)) (catch _ content)))
+    content))
+
+(defn- overwrite? (path)
+  "Ask whether the file at `path` may be overwritten. Only `y` or `yes` is a yes: enter is a no,
+and so is the end of the input, which is what a script or a CI job gives."
+  (io/write (str path " already exists, overwrite? [y/N] "))
+  (let (answer (io/read-line))
+    ;; the newline the reader's enter would have made
+    (when (nil? answer) (io/puts ""))
+    (includes? ["y" "yes"] (string/lower (string/trim (or answer ""))))))
+
+(defn- write-new-file (path content)
+  "Write one scaffolded file, asking first when another is there: `[path status]`, the status
+`:created`, `:unchanged` (it holds this already), `:overwritten` or `:kept`."
+  (let (text (formatted-content path content)
+        status (cond
+                 (not (file/exists? path)) :created
+                 ;; a file that is no text is not this one
+                 (= text (check-allow :discarded-catch (try (file/slurp path) (catch _ nil))))
+                   :unchanged
+                 (overwrite? path) :overwritten
+                 else :kept))
+    (when (includes? [:created :overwritten] status)
+      (file/mkdir (path/dirname path))
+      (file/spit path text))
+    [path status]))
 
 (defn new-project (nm &optional template from)
-  "Scaffold a new project named `nm` (or `\".\"` for the current directory, taking the project name from the cwd's basename): a `project.blsp` manifest, the baked-in language guide, and starter code. Without `from`, `template` picks a built-in starter — `\"default\"` (a `main`+`hello` module pair, the default), `\"tui-loop\"` (a tail-recursive animation loop), `\"gen\"` (a stateful gen_server process), `\"editor\"` (a tiny text editor on the `ui` framework) or `\"gui\"` (a windowed app on the `ui` framework, opened with `(gui-display)` — needs a `--features gui` runtime). With `from` — a package's path, git URL (`url#ref`) or registry name — the starter is one of the templates that package declares (`:templates` in its manifest, ADR-424), `template` naming which when it has several; its files fill in `{{name}}` and `{{package}}` (the dependency entry that reaches the package). Existing scaffold files are overwritten, not rejected. Backs `nest new [--template …] [--from …]`.
+  "Scaffold a new project named `nm` (or `\".\"` for the current directory, taking the project name from the cwd's basename): a `project.blsp` manifest, the baked-in language guide, and starter code. Without `from`, `template` picks a built-in starter — `\"default\"` (a `main`+`hello` module pair, the default), `\"tui-loop\"` (a tail-recursive animation loop), `\"gen\"` (a stateful gen_server process), `\"editor\"` (a tiny text editor on the `ui` framework) or `\"gui\"` (a windowed app on the `ui` framework, opened with `(gui-display)` — needs a `--features gui` runtime). With `from` — a package's path, git URL (`url#ref`) or registry name — the starter is one of the templates that package declares (`:templates` in its manifest, ADR-424), `template` naming which when it has several; its files fill in `{{name}}` and `{{package}}` (the dependency entry that reaches the package). A file that is there already and differs is asked about, one by one, and kept unless the answer is yes. Backs `nest new [--template …] [--from …]`.
 
     (scaffold/new-project \"myapp\" \"gen\")   ;~> myapp/ created — project.blsp, the language guide and a `gen` server starter
     (scaffold/new-project \"shop\" \"app\" \"hatch\")   ;~> shop/ created from hatch's app template, depending on hatch from the registry"
   ;; `nest new .` scaffolds into the current directory (cargo init's shape);
   ;; the project name is then the cwd's basename. Both forms — `nest new .` and
-  ;; `nest new foobar` — *overwrite* existing scaffold files rather than
-  ;; refusing on an existing folder: re-running `new` re-stamps the skeleton.
-  ;; `reusing-dir` only drives the printed summary.
+  ;; `nest new foobar` — take an existing folder: `write-new-file` creates what is
+  ;; missing and asks about each file that differs.
   (let (in-place (= nm ".")
         actual-name (if in-place (path/basename (file/cwd)) nm)
-        reusing-dir (file/exists? nm)
         tmpl (or template "default"))
     (when (not (or from (includes? scaffold/*templates* tmpl)))
       (error "new: unknown template '"
@@ -726,36 +744,31 @@ only one, else the one called \"default\"."
                     {:label (if (= tmpl "default") nil tmpl)
                      :files (project-template-files tmpl actual-name)
                      :next []})
-          src-dir (path/join nm "src")
-          tests-dir (path/join nm "tests"))
-      (file/mkdir src-dir)
-      (file/mkdir tests-dir)
-      (file/spit (path/join nm "project.blsp") (project-manifest-template actual-name))
-      (file/spit (path/join nm ".gitignore") (project-gitignore-template))
-      (file/spit (path/join nm ".gitattributes") (project-gitattributes-template))
-      (file/spit (path/join nm "CLAUDE.md") (project-claude-md-template actual-name))
-      (agent-config-files nm)
-      (let (manifest (str nm "/project.blsp")
-            documents (write-assistant-documents nm)
-            ;; a template's own manifest is printed on the summary's fixed manifest line
-            code-files (seq/reject (scaffold-write-files nm (:files starter))
-                         (fn (path) (= path manifest)))
-            _ (scaffold-format-generated (cons manifest code-files)))
+          own (:files starter)
+          shared [["project.blsp" (project-manifest-template actual-name)]
+                   [".gitignore" (project-gitignore-template)]
+                   [".gitattributes" (project-gitattributes-template)]
+                   ["CLAUDE.md" (project-claude-md-template actual-name)]]
+          ;; a template's own manifest, say, stands in for the shared one, so that no file is
+          ;; asked about twice
+          files (fold (append shared (assistant-files) own)
+                  []
+                  (fn (kept [relative content])
+                    (conj (seq/filterv kept (fn ([other _]) (not (= other relative))))
+                      [relative content])))
+          written (into []
+                    (map files
+                      (fn ([relative content]) (write-new-file (str nm "/" relative) content)))))
+      (file/mkdir (path/join nm "src"))
+      (file/mkdir (path/join nm "tests"))
+      (let (merged (agent-config-files nm))
         (io/puts (str "Created Brood project '"
                    actual-name
                    "'"
-                   (if (:label starter) (str " [" (:label starter) " template]") "")
-                   (cond
-                     in-place " (in-place — files in current directory overwritten)"
-                     reusing-dir " (existing files overwritten)"
-                     else "")))
-        (io/puts (str "  " nm "/project.blsp"))
-        (io/puts (str "  " nm "/.gitignore"))
-        (io/puts (str "  " nm "/.gitattributes"))
-        (io/puts (str "  " nm "/CLAUDE.md"))
-        (io/puts (str "  " nm "/.mcp.json"))
-        (io/puts (str "  " nm "/.claude/settings.json"))
-        (doseq (path (append documents code-files)) (io/puts (str "  " path))))
+                   (if (:label starter) (str " [" (:label starter) " template]") "")))
+        (doseq (entry (append written merged))
+          (let ([path status] entry)
+            (io/puts (str "  " path (if (= status :created) "" (str " (" (->string status) ")")))))))
       (when project/*config-git-init*
         (if (= 0 (os/run-process "git" (list "init" "-q" nm)))
           (io/puts "  initialized a git repository")
