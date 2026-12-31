@@ -552,32 +552,32 @@ real home (`nest test --real-home`, `BROOD_TEST_HOME=keep`) or this is no test r
   "Assert that `expr` is truthy; on failure record the source expression and its actual value. A passing assertion is `true`, so assertions joined by `and`, or made by an `every?` predicate, all run."
   (let (v (reflect/gensym "v") loc (fail-loc expr))
     `(let (~v ~expr)
-       (if ~v
-         true
+       (if (not ~v)
          (test-fail (quote ~loc)
-           (list (str "assert: " (pr-str (quote (is ~expr)))) (str "actual: " (pr-str ~v))))))))
+           (list (str "assert: " (pr-str (quote (is ~expr)))) (str "actual: " (pr-str ~v))))
+         true))))
 
 (defmacro refute (expr)
   "Assert that `expr` is falsy — the negation of `is`."
   (let (v (reflect/gensym "v") loc (fail-loc expr))
     `(let (~v ~expr)
-       (if (not ~v)
-         true
+       (if ~v
          (test-fail (quote ~loc)
            (list (str "assert: " (pr-str (quote (refute ~expr))))
-             (str "actual: " (pr-str ~v) "  (expected falsy)")))))))
+             (str "actual: " (pr-str ~v) "  (expected falsy)")))
+         true))))
 
 (defmacro assert= (actual expected)
   "Assert that `actual` is structurally equal to `expected`; on failure record both values."
   (let (a (reflect/gensym "a") b (reflect/gensym "b") loc (fail-loc actual))
     `(let (~a ~actual ~b ~expected)
-       (if (= ~a ~b)
-         true
+       (if (not (= ~a ~b))
          (test-fail (quote ~loc)
            (append (list (str "assert: " (pr-str (quote (assert= ~actual ~expected))))
                      (str "actual: " (pr-str ~a))
                      (str "expect: " (pr-str ~b)))
-             (sequence-kind-notes ~a ~b)))))))
+             (sequence-kind-notes ~a ~b)))
+         true))))
 
 ;; A list and a vector of the same elements are not `=` (a list is code, a vector data), and
 ;; the two print so alike that a failing `assert=` over them reads as "these are equal". When
@@ -680,10 +680,10 @@ the test rather than hanging the run.
   ;; Quote the body for the message: the lone form if there's one, else (do …).
   (let (form (if (= (count body) 1) (first body) (cons 'do body))
         loc (fail-loc (if (= (count body) 1) (first body) nil)))
-    `(if (try (do ~@body false) (catch e true))
-       true
+    `(if (not (try (do ~@body false) (catch e true)))
        (test-fail (quote ~loc)
-         (list (str "assert: " (pr-str (quote (assert-error ~form)))) "actual: no error was raised")))))
+         (list (str "assert: " (pr-str (quote (assert-error ~form)))) "actual: no error was raised"))
+       true)))
 
 ;; Pair it with assert= to pin exact failure output:
 ;;   (assert= (error-of (/ 1 0)) "runtime error: division by zero")
@@ -712,13 +712,13 @@ the test rather than hanging the run.
   (let (seed (or (get options :seed) (test-filter-seed) 1)
         result (property/check generator predicate (assoc options :trials n :seed seed))
         raised (get result :error))
-    (if (get result :passed)
-      true
+    (if (not (get result :passed))
       ;; an assertion inside the predicate reports as its own lines, not as the raw failure
       (test-fail loc
         (property/report (if (test-failure? raised)
                            (assoc result :error {:message (string/join (nth raised 2) " · ")})
-                           result))))))
+                           result)))
+      true)))
 
 (defmacro check-property (n gen pred & options)
   "Property test: check `(pred value)` for `n` values drawn from the generator `gen` (built with `property/…`), failing with the SHRUNK counterexample, the original draw and the seed that replays it. An optional options map takes `property/check`'s `:seed`, `:max-shrinks` and `:limit`; without `:seed` the start seed is `nest test --seed`'s, else 1. e.g. `(check-property 100 (property/vector-of (property/int 0 9)) (fn (xs) (= (count (reverse xs)) (count xs))))`."
