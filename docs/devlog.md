@@ -5913,3 +5913,8 @@ and b2d is no longer developed. A breaking removal: `sdf/*` and `%sdf-*`. The so
 went without a word left its forwarder attached for good. Found by making each of 1,502 public library functions answer nil and running the tests that
 name it: about 1,270 are caught, and most of the rest are held by a doc example or a Rust test. The functions that STOP something were the gap: tests called
 them as clean-up and never looked. `task/cancel`, `log/stop-logger`, `log/set-level`, `reconnect/unwatch` and telemetry's stops are now held.
+
+**2026-12-31: `nest rename` refuses a name that is taken (KI-498).** Renaming a global onto another definition of its module merged the two for good, and a
+local of the new name captured the call. Both are refused now, as `nest move` and `rename-module` already did, and so is text that is not a name. Found
+by asking which `nest` commands no test runs to a success: `rename`, `rename-module`, `docs`, `profile`, `dap`, `native build` and `test --cover-branches`.
+The two renames are held by `rename_command.rs`; the others were tried by hand (`docs`, `test --cover-branches`: right) and still want a test.

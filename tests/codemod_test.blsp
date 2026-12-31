@@ -401,3 +401,32 @@
     (assert= (rename-global-text "(defmodule c (:alias a :as x))\n(x/old 1) (old 2)"
                "a" "old" "new")
       "(defmodule c (:alias a :as x))\n(x/new 1) (old 2)")))
+
+(describe "rename-conflict — a new name that is taken where the old one is used"
+  (defn- conflict (text) (codemod/rename-conflict text "a" "old" "new"))
+  (test "the module defines it already, called or not"
+    (assert= (conflict "(defmodule a)\n(defn old () 1)\n(defn- new () 2)") "already defines new"))
+  (test "the module calls another `new`, which the renamed one would answer"
+    (assert= (conflict "(defmodule a)\n(defn old () 1)\n(defn f () (new 2))")
+      "already uses new for something else"))
+  (test "a parameter called `new` would hide the renamed call"
+    (assert= (conflict "(defmodule a)\n(defn old (x) x)\n(defn f (new) (old new))")
+      "has a local new where old is used"))
+  (test "a parameter called `new` with no `old` under it is no conflict"
+    (assert= (conflict "(defmodule a)\n(defn old (x) x)\n(defn f (new) new)\n(old 1)") nil))
+  (test "a file that uses the module, by the same rules"
+    (assert= (conflict "(defmodule b (:use a))\n(defn new () 1)\n(old (new))")
+      "already defines new")
+    (assert= (conflict "(defmodule b (:use a))\n(old (new))") "already uses new for something else"))
+  (test "a file whose own `new` stands beside no bare `old`, or that never takes `old`"
+    (assert= (conflict "(defmodule b (:use a))\n(defn new () 1)\n(new)") nil)
+    (assert= (conflict "(defmodule b (:use a :only [other]))\n(new)") nil)
+    (assert= (conflict "(defmodule c)\n(defn new () (a/old))") nil)))
+
+(describe "writable-name? — what a rename may write"
+  (test "one symbol that reads back as itself"
+    (doseq (name ["g" "a^b" "string/join" "->x" "+" "files/pool"])
+      (is (codemod/writable-name? name)))
+    (doseq (name [""
+                   "bad name" "1x y" "42" ":kw" "nil" "(x)" "^x" "a;b" "/x" "x/" "../x" "a//b" "."])
+      (is (not (codemod/writable-name? name))))))

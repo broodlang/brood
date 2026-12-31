@@ -1087,11 +1087,26 @@ under `lsp`) or of anything in one: it belongs to that module, which this rename
         (let (name (second (seq/drop-while (rest form) (fn (item) (not (= item :name))))))
           (when (string? name) name))))))
 
+(defn writable-name? (name)
+  "Whether the text `name`, spliced into source, reads back as one symbol spelled so, and names
+a file when it is a module's: no empty, `.` or `..` segment.
+
+    (codemod/writable-name? \"files/pool\")   ;=> true
+    (codemod/writable-name? \"bad name\")     ;=> false"
+  ;; check-allow :discarded-catch — text the reader refuses is what is asked about
+  (and (= (check-allow :discarded-catch
+            (try
+              (map (reflect/read-all name) (fn (form) (and (symbol? form) (str form))))
+              (catch _ nil)))
+         (list name))
+    (not (any? (string/split name "/") (fn (segment) (includes? ["" "." ".."] segment))))))
+
 (defn rename-module (from to)
   "Rename module `from` to `to` across the project's .blsp files ([[rename-module-text]]) and
 move its file where the new name puts it, beside the old one's source root: `src/pool.blsp`
 renamed `files/pool` becomes `src/files/pool.blsp`. Prints each changed file; returns 0, or 1
-when no file declares `from` or the destination exists (nothing is written then).
+when no file declares `from`, the destination exists or `to` is not a name (nothing is written
+then).
 
     (codemod/rename-module \"pool\" \"files/pool\")   ;~> 0"
   (let (files (project-blsp)
@@ -1112,6 +1127,8 @@ when no file declares `from` or the destination exists (nothing is written then)
                             (str project-name "/" to)
                             (map nested (fn (module) (str project-name "/" module))))))))
     (cond
+      (not (writable-name? to))
+        (do (io/puts (str "rename-module: `" to "` is not a module name") :to *err*) 1)
       (nil? source) (do (io/puts "rename-module: no file declares module" from :to *err*) 1)
       ;; the source root is found from the path the name gives, so the two must agree
       (not (string/ends-with? source (str "/" from ".blsp")))
@@ -1172,6 +1189,35 @@ when no file declares `from` or the destination exists (nothing is written then)
           (regex/replace listed "[^\\s]+" (fn (hit) (if (= (:text hit) old) new (:text hit))))
           close)))))
 
+(defn- bare-reach? (text module name)
+  ;; does a bare `name` in `text` mean `module`'s: `text` is that module, or `:use`s it with
+  ;; `name` among what it takes and no `name` of its own
+  (or (= (module-name text) module)
+    (let (clause (str "\\(:use(?:-internals)?\\s+" (regex/escape module))
+          only (regex/find text (str clause "\\s+:only\\s+\\[([^\\]]*)\\]"))
+          listed (when only (regex/split (string/trim (:text (first (:groups only)))) "\\s+")))
+      (and (regex/find text (str clause "[\\s)]"))
+        (not (contains? (top-level-names text) name))
+        (or (nil? listed) (includes? listed name))))))
+
+(defn- rename-conflict (text module old new)
+  "Why `module`'s global `old` cannot be called `new` in `text`, as words to follow the file's
+name, or nil. After any of these the two names could not be told apart again."
+  (when (bare-reach? text module old)
+    (let (olds (count (reflect/references-in-source old text))
+          news (count (reflect/references-in-source new text)))
+      (cond
+        (contains? (top-level-names text) new)
+        ;; a using file's own `new` stands beside the imported one, unless it needs both
+          (when (or (= (module-name text) module) (> olds 0)) (str "already defines " new))
+        (> news 0) (str "already uses " new " for something else")
+        ;; a local called `new` around a reference to `old` would take it over: the reference is
+        ;; then no longer the global's, so fewer are found than were renamed
+        (< (count (reflect/references-in-source new (rename-global-text text module old new)))
+          olds)
+          (str "has a local " new " where " old " is used")
+        else nil))))
+
 (defn rename-global-text (text module old new &optional project-name)
   "`text` with module `module`'s global `old` renamed `new` (both bare names): the definition
 and bare references when `text` is that module or `:use`s it, `module/old` (and an alias's, and
@@ -1181,15 +1227,7 @@ is left alone.
     (codemod/rename-global-text \"(defmodule a)\\n(defn old (x) x)\\n(defn f (old) (old 1))\" \"a\" \"old\" \"new\")   ;=> \"(defmodule a)\\n(defn new (x) x)\\n(defn f (old) (old 1))\"
     (codemod/rename-global-text \"(defmodule b (:use a :only [old]))\\n(old 1) 'a/old\" \"a\" \"old\" \"new\")   ;=> \"(defmodule b (:use a :only [new]))\\n(new 1) 'a/new\""
   (let (escaped (regex/escape module)
-        own? (= (module-name text) module)
-        uses? (regex/find text (str "\\(:use(?:-internals)?\\s+" escaped "[\\s)]"))
-        only (regex/find text
-               (str "\\(:use(?:-internals)?\\s+" escaped "\\s+:only\\s+\\[([^\\]]*)\\]"))
-        listed (when only (regex/split (string/trim (:text (first (:groups only)))) "\\s+"))
-        bare? (or own?
-                (and uses?
-                  (not (contains? (top-level-names text) old))
-                  (or (nil? listed) (includes? listed old))))
+        bare? (bare-reach? text module old)
         short (regex/find text (str "\\(:alias\\s+" escaped "\\s+:as\\s+([^\\s)]+)"))
         qualifiers (append [module]
                      (if short [(:text (first (:groups short)))] [])
@@ -1208,8 +1246,9 @@ is left alone.
 
 (defn rename-global (qualified new)
   "Rename the global `qualified` (`mod/old`) to `new` — `mod/new`, or the bare `new` — across the
-project's .blsp files ([[rename-global-text]]). Prints each changed file; returns 0, or 1 when
-`new` names another module (that is `nest move`) or no file declares the module.
+project's .blsp files ([[rename-global-text]]). Prints each changed file; returns 0, or 1 with
+nothing written when `new` names another module (that is `nest move`), is not a name or is taken
+where `old` is used, or when no file declares the module.
 
     (codemod/rename-global \"linkview/old\" \"linkview/fresh\")   ;~> 0"
   (let (cut (string/last-index-of qualified "/")
@@ -1218,7 +1257,12 @@ project's .blsp files ([[rename-global-text]]). Prints each changed file; return
         new-name (if (string/starts-with? new (str module "/"))
                    (string/substring new (inc (count module)))
                    new)
-        files (project-blsp))
+        files (project-blsp)
+        readable (seq/filter files (fn (file) (lossless? (file/slurp file))))
+        conflicts (seq/keep readable
+                    (fn (file)
+                      (let (found (rename-conflict (file/slurp file) module old new-name))
+                        (when found (str file " " found))))))
     (cond
       (includes? new-name "/")
         (do
@@ -1228,9 +1272,15 @@ project's .blsp files ([[rename-global-text]]). Prints each changed file; return
           1)
       (nil? (module-file files module))
         (do (io/puts (str "rename: no file declares module " module) :to *err*) 1)
+      (not (writable-name? new-name))
+        (do (io/puts (str "rename: `" new-name "` is not a name") :to *err*) 1)
+      (not (empty? conflicts))
+        (do
+          (doseq (conflict conflicts) (io/puts (str "rename: " conflict) :to *err*))
+          (io/puts "rename: nothing renamed" :to *err*)
+          1)
       else
         (let (project-name (project-manifest-name)
-              readable (seq/filter files (fn (file) (lossless? (file/slurp file))))
               changed (seq/keep readable
                         (fn (file)
                           (let (text (file/slurp file)

@@ -16,6 +16,22 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-498 — `nest rename` onto a name in use merged two definitions ✅ fixed 2026-12-31
+
+**Symptom.** With `total` and `add` both in `pricing`, `nest rename pricing/total pricing/add` said "3 file(s) changed", exit 0, and left two `add`s, the
+second shadowing the first and every call of either now of that one. `(defn f (new) (old new))` became `(defn f (new) (new new))`. `nest rename-module tax
+"bad name"` wrote `(defmodule bad name …)` into `src/bad name.blsp`, which no reader takes.
+
+**Cause.** `rename-global` asked whether the module exists, and nothing about the new name. `rename-module` and `nest move` refuse a taken name, and the
+language server refuses text that is no name; the command line's rename did neither.
+
+**Why it survived.** No test ran `nest rename` or `nest rename-module` to a success: the text-level functions were tested, on names that were free.
+
+**Fix.** `rename-conflict` asks each file that means the module's `old` by a bare `old` whether `new` is defined there, already called there for something
+else, or a local around a use of `old`; any of them refuses the rename, named by file, before a file is written. `writable-name?` refuses text that does not
+read back as one symbol. A bare `nest rename old new` still renames by spelling, as a rename wave needs, and does not look for conflicts. Guard:
+`crates/nest/tests/rename_command.rs`, which also runs both renames to a project whose tests pass.
+
 ## KI-497 — a killed remote telemetry subscriber stayed subscribed ✅ fixed 2026-12-31
 
 **Symptom.** None reported. Two nodes, one with `telemetry/serve`, one with `telemetry/subscribe-remote`; `kill -9` the second: the first's
