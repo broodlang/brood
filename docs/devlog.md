@@ -5883,3 +5883,7 @@ proves nothing.
 **2026-12-31: an unhandled failure says that it is one.** `nest check` gave the reason "under --strict every value of a known type must fit, and failure
 would not" for a value that may be a failure, though it reports those without `--strict` too. It says "it may be a failure, which has to be handled
 first (`failure?` tells one)" now, in both modes.
+
+**2026-12-31: fractions compare and hash by their two parts.** `=` on two fractions divided them out and a map lookup wrote the key as text; every
+fraction is in lowest terms, so its numerator and denominator answer both. `=` 920 to 405 instructions, a map lookup by a fraction 2,570 to 930, `<` on
+short ones 1,800 to 1,360 (cross-multiplied in an `i128`). A bignum hashes by its digits without a copy of them: a lookup 1,340 to 870.

@@ -104,6 +104,38 @@ fn bigint_cmp_float(b: &num_bigint::BigInt, f: f64) -> std::cmp::Ordering {
     bigdecimal_cmp_float(&bigdecimal::BigDecimal::from(b.clone()), f)
 }
 
+/// Feed an integer to a hash by value: short ones by their `i64`, long ones by sign and digits.
+fn hash_integer<H: std::hash::Hasher>(integer: &num_bigint::BigInt, h: &mut H) {
+    use std::hash::Hash as _;
+    if let Ok(small) = i64::try_from(integer) {
+        small.hash(h);
+        return;
+    }
+    (integer.sign() == num_bigint::Sign::Minus).hash(h);
+    for digits in integer.iter_u64_digits() {
+        digits.hash(h);
+    }
+}
+
+/// Order two fractions in lowest terms: short ones by cross-multiplying, which `i128` holds.
+fn ratio_cmp(
+    left: &num_rational::BigRational,
+    right: &num_rational::BigRational,
+) -> std::cmp::Ordering {
+    let small = |ratio: &num_rational::BigRational| {
+        Some((
+            i128::from(i64::try_from(ratio.numer()).ok()?),
+            i128::from(i64::try_from(ratio.denom()).ok()?),
+        ))
+    };
+    match (small(left), small(right)) {
+        (Some((left_top, left_bottom)), Some((right_top, right_bottom))) => {
+            (left_top * right_bottom).cmp(&(right_top * left_bottom))
+        }
+        _ => left.cmp(right),
+    }
+}
+
 /// A decimal's canonical form, `mantissa · 10⁻ˢᶜᵃˡᵉ` with no trailing zero in the mantissa, when
 /// its digits fit an `i64`: what `normalized` answers, without writing the digits out.
 fn small_decimal(decimal: &bigdecimal::BigDecimal) -> Option<(i64, i64)> {
@@ -473,17 +505,10 @@ impl Heap {
                 // A distinct tag byte (17) from Int's (2) so a BigInt never
                 // collides with an Int — they're numerically disjoint by the
                 // normalize invariant, so equal values still hash equal. Hash
-                // the value's own bytes (sign + magnitude) so two equal bignums
-                // (different handles) hash the same.
+                // the value's own digits so two equal bignums (different handles) hash
+                // the same.
                 17u8.hash(h);
-                let (sign, bytes) = self.bigint(id).to_bytes_le();
-                let sign_byte: u8 = match sign {
-                    num_bigint::Sign::Minus => 0,
-                    num_bigint::Sign::NoSign => 1,
-                    num_bigint::Sign::Plus => 2,
-                };
-                sign_byte.hash(h);
-                bytes.hash(h);
+                hash_integer(self.bigint(id), h);
             }
             ValueRef::Bytes(id) => {
                 // Distinct fresh tag byte (21) + the raw bytes, so two
@@ -511,11 +536,13 @@ impl Heap {
             }
             ValueRef::Ratio(id) => {
                 // Distinct fresh tag byte (23). A `BigRational` is always reduced with
-                // a positive denominator, so its `num/den` string is canonical — equal
+                // a positive denominator, so its two parts are canonical — equal
                 // ratios hash the same, and a ratio never collides with an int/decimal
                 // (each carries its own tag byte and a ratio is never integer-valued).
                 23u8.hash(h);
-                self.ratio(id).to_string().hash(h);
+                let ratio = self.ratio(id);
+                hash_integer(ratio.numer(), h);
+                hash_integer(ratio.denom(), h);
             }
             ValueRef::Float(f) => {
                 3u8.hash(h);
@@ -869,9 +896,13 @@ impl Heap {
             // through to `_ => false`.
             (Decimal(x), Decimal(y)) => decimal_equal(self.decimal(x), self.decimal(y)),
             // Two ratios are equal iff numerically equal — both are reduced with a
-            // positive denominator, so `==` is exact. A ratio is its own type (and is
-            // never integer-valued), so a Ratio vs anything else is `_ => false`.
-            (Ratio(x), Ratio(y)) => self.ratio(x) == self.ratio(y),
+            // positive denominator, so their parts are (`BigRational`'s own `==` divides
+            // them out). A ratio is its own type (and is never integer-valued), so a
+            // Ratio vs anything else is `_ => false`.
+            (Ratio(x), Ratio(y)) => {
+                let (left, right) = (self.ratio(x), self.ratio(y));
+                left.numer() == right.numer() && left.denom() == right.denom()
+            }
             (Bytes(x), Bytes(y)) => self.bytes(x).as_bytes() == self.bytes(y).as_bytes(),
             (Float(x), Float(y)) => x == y,
             (Sym(x), Sym(y)) => x == y,
@@ -1110,7 +1141,7 @@ impl Heap {
             // Ratios order by value; against an Int/BigInt promote the integer to a
             // ratio; against a Float compare exactly (every finite f64 is a dyadic
             // rational); against a Decimal promote the (exact) decimal to a ratio.
-            (Ratio(x), Ratio(y)) => self.ratio(x).cmp(self.ratio(y)),
+            (Ratio(x), Ratio(y)) => ratio_cmp(self.ratio(x), self.ratio(y)),
             (Ratio(x), Int(y)) => self.ratio(x).cmp(&num_rational::BigRational::from_integer(
                 num_bigint::BigInt::from(y),
             )),
@@ -1348,6 +1379,71 @@ mod bigint_cmp_float_tests {
         let huge = BigInt::from(2u8).pow(2000); // > f64::MAX
         assert_eq!(bigint_cmp_float(&huge, 1.0), Ordering::Greater);
         assert_eq!(bigint_cmp_float(&(-huge), 1.0), Ordering::Less);
+    }
+
+    /// Fractions compare, order and hash by their two parts as the library does by dividing, for
+    /// a fraction from each place one is made (all of which reduce it); a bignum hashes by
+    /// its digits and sign.
+    #[test]
+    fn fractions_and_bignums_answer_as_the_library_does() {
+        let mut interp = crate::Interp::new();
+        let mut fractions = Vec::new();
+        for text in [
+            "1/2",
+            "2/4",
+            "1/3",
+            "2/3",
+            "22/7",
+            "355/113",
+            "9223372036854775807/2",
+            "9223372036854775806/9223372036854775807",
+            "9223372036854775805/9223372036854775806",
+            "9223372036854775809/2",
+            "1/9223372036854775807",
+            "1/9223372036854775808",
+            "2/18446744073709551616",
+            "123456789012345678901234567890/17",
+            "123456789012345678901234567891/17",
+        ] {
+            for sign in ["", "-"] {
+                for source in [
+                    format!("{sign}{text}"),
+                    format!("(string/->number \"{sign}{text}\")"),
+                    format!("(/ {sign}{})", text.replace('/', " ")),
+                ] {
+                    let value = interp.eval_str(&source).expect("a fraction");
+                    let crate::Value::Ratio(id) = value else {
+                        panic!("{source} is no fraction");
+                    };
+                    fractions.push((value, interp.heap.ratio(id).clone()));
+                }
+            }
+        }
+        for (left, left_ratio) in &fractions {
+            for (right, right_ratio) in &fractions {
+                let case = format!("{left_ratio} and {right_ratio}");
+                let equal = left_ratio == right_ratio;
+                assert_eq!(interp.heap.equal(*left, *right), equal, "{case}");
+                assert_eq!(
+                    interp.heap.value_cmp(*left, *right),
+                    left_ratio.cmp(right_ratio),
+                    "{case}"
+                );
+                assert_eq!(
+                    interp.heap.hash_value(*left) == interp.heap.hash_value(*right),
+                    equal,
+                    "{case}: the hashes"
+                );
+            }
+        }
+        let mut hash = |text: &str| {
+            let value = interp.eval_str(text).expect("a bignum");
+            interp.heap.hash_value(value)
+        };
+        let large = hash("123456789012345678901234567890");
+        assert_eq!(large, hash("(+ 1 123456789012345678901234567889)"));
+        assert_ne!(large, hash("-123456789012345678901234567890"));
+        assert_ne!(large, hash("123456789012345678901234567891"));
     }
 
     /// The short ways to compare two decimals answer as the library's long ones, and equal
