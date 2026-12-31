@@ -709,115 +709,6 @@
                                                     {:text "def"} :g})
         '()))))
 
-;; The installed grammars an editor fetched ($BROOD_TEST_GRAMMARS, else bedit's ~/.config/bedit/grammars); a suite
-;; runs only when its library is there, so a machine without them stays green.
-(def tsm-grammar-dir
-  (str (or (os/env "BROOD_TEST_GRAMMARS") (str (or (os/env "HOME") "") "/.config/bedit/grammars"))
-    "/"))
-
-(defn tsm-installed? (lang)
-  (let (path (str tsm-grammar-dir "libtree-sitter-" (->string lang) ".so"))
-    (when (file/exists? path) (editor/treesit/declare-grammar path lang))))
-
-;; Every name in HCL is an `identifier`; where it sits is the only thing telling a block's
-;; type from an attribute's name from a called function.
-(def tsm-hcl-faces
-  {:string_lit :label
-   {:parent :block :kind :identifier :nth 0} :block-type
-   {:parent :attribute :kind :identifier} :attribute
-   {:parent :function_call :kind :identifier} :function
-   :identifier :name})
-
-(def tsm-hcl-src
-  "resource \"aws_instance\" \"web\" {\n  ami = lookup(var.amis, \"x\")\n  user_data = <<-EOT\n    #!/bin/bash\n\n      echo hi\n}\n  EOT\n}\nlocals {\n  a = 1\n}\n")
-
-(describe "HCL: context faces"
-  :skip-unless (tsm-installed? :hcl)
-  "no hcl grammar installed"
-  (test "block type, label, attribute name, function name and variable each their own"
-    (let (spans (%tree-sitter-spans tsm-hcl-src :hcl tsm-hcl-faces false)
-          named (fn (from) (nth (seq/find spans (fn (sp) (= (first sp) from))) 2)))
-      (assert= (named 0) :block-type)
-      (assert= (named 9) :label)
-      (assert= (named 34) :attribute)
-      (assert= (named 40) :function)
-      (assert= (named 47) :name)
-      ;; `locals` is a block type too, with no label after it
-      (assert= (named (index-of tsm-hcl-src "locals")) :block-type)))
-
-  (test "the held tree's spans equal the text's, over the whole file and a window"
-    (let (tree (editor/treesit/open-tree tsm-hcl-src :hcl)
-          whole (%tree-sitter-spans tsm-hcl-src :hcl tsm-hcl-faces false))
-      (assert= (%tree-sitter-tree-spans tree tsm-hcl-faces false 0 (count tsm-hcl-src))
-        whole)
-      ;; a window starting inside the first block still sees `ami` as an attribute
-      (assert= (%tree-sitter-tree-spans tree tsm-hcl-faces false 34 61)
-        (vec (seq/filter whole (fn (sp) (and (>= (first sp) 34) (< (first sp) 61))))))
-      (editor/treesit/free-tree tree))))
-
-(def tsm-hcl-indent
-  {:width 2
-   :blocks #{}
-   :brackets #{:block :object :tuple :function_call}
-   :dedent #{}
-   :opens #{"{" "[" "("}
-   :verbatim #{:heredoc_template}})
-
-(describe "HCL: verbatim heredoc lines"
-  :skip-unless (tsm-installed? :hcl)
-  "no hcl grammar installed"
-  (test "a heredoc's lines keep their indentation; a blank one continues the content's"
-    (let (lines (string/split tsm-hcl-src "\n")
-          bol (fn (i) (fold (take lines i) 0 (fn (acc l) (+ acc (count l) 1))))
-          column (fn (spec i) (editor/treesit/indent-column tsm-hcl-src :hcl (bol i) spec)))
-      ;; resource · ami · user_data · #!/bin/bash · blank · echo · `}` · EOT · } · locals · a · }
-      (assert= (map (range 0 12) (fn (i) (column tsm-hcl-indent i)))
-        '(0 2 2 4 4 6 0 2 0 0 2 0))
-      ;; the opening line is code; without :verbatim the content is re-indented as code
-      (assert= (column (dissoc tsm-hcl-indent :verbatim) 5) 2)))
-
-  (test "the held tree agrees"
-    (let (tree (editor/treesit/open-tree tsm-hcl-src :hcl)
-          echo-bol (index-of tsm-hcl-src "      echo"))
-      (assert= (editor/treesit/indent-column tsm-hcl-src :hcl echo-bol tsm-hcl-indent tree) 6)
-      (editor/treesit/free-tree tree)))
-
-  ;; the answer is a COLUMN: a line indented with tabs keeps the column its tabs reach, at
-  ;; the ambient tab width (ADR-537) — not the count of its tab characters
-  (test "a heredoc line indented with tabs keeps its column, not its character count"
-    (let (src "x = <<EOT\n\t\techo hi\n\t\t\nEOT\n"
-          echo-bol (or (index-of src "\t\techo") -1)
-          blank-bol (+ echo-bol (count "\t\techo hi\n")))
-      (assert= (editor/treesit/indent-column src :hcl echo-bol tsm-hcl-indent) 16)
-      (assert= (binding (*tab-width* 4)
-                 (editor/treesit/indent-column src :hcl echo-bol tsm-hcl-indent))
-        8)
-      ;; a blank verbatim line continues the content's column
-      (assert= (editor/treesit/indent-column src :hcl blank-bol tsm-hcl-indent) 16))))
-
-(describe "Rust and Go: a call's function name"
-  :skip-unless (and (tsm-installed? :rust) (tsm-installed? :go))
-  "no rust or go grammar installed"
-  (test "the identifier filling `function` is not the one in the arguments"
-    (let (calls {{:field :function :kind :identifier} :function :identifier :name})
-      (assert= (%tree-sitter-spans "fn main() { let x = foo(y); }\n" :rust calls false)
-        [[3 7 :name] [16 17 :name] [20 23 :function] [24 25 :name]])
-      (assert= (%tree-sitter-spans "package m\nfunc main() { x := foo(y) }\n" :go calls false)
-        [[15 19 :name] [24 25 :name] [29 32 :function] [33 34 :name]]))))
-
-(describe "Rust: a method call's name by its parent's place"
-  :skip-unless (tsm-installed? :rust)
-  "no rust grammar installed"
-  (test "`bar` in `s.bar()` is a method; `x` in `p.x` is a field read"
-    (let (src "fn main() { s.bar(); let y = p.x; }\n"
-          faces {{:kind :field_identifier :parent {:kind :field_expression :field :function}} :method
-                 :field_identifier :field}
-          tree (editor/treesit/open-tree src :rust))
-      (assert= (%tree-sitter-spans src :rust faces false) [[14 17 :method] [31 32 :field]])
-      (assert= (%tree-sitter-tree-spans tree faces false 0 (count src))
-        (%tree-sitter-spans src :rust faces false))
-      (editor/treesit/free-tree tree))))
-
 ;; ---- injections: another language's document inside this one (ADR-489) ----------------
 
 (when tsm-grammars?
@@ -1033,31 +924,6 @@
                                                           :faces {}}))
         1))))
 
-(describe "injections: an HCL heredoc as Python"
-  :skip-unless (and (tsm-installed? :hcl) (tsm-installed? :python))
-  "no hcl or python grammar installed"
-  (test "the heredoc's identifier names the language; its pieces are one document"
-    (let (src "x = <<-PY\n  def f(): return \"${var.a}\"\nPY\n"
-          injections {:rules [{:content {:kind :template_literal :parent :heredoc_template}
-                               :lang-from :heredoc_identifier
-                               :aliases {"PY" :python}}]
-                      :faces {:python {:string :py-string :identifier :py-name}}}
-          host {:heredoc_template :str}
-          tree (editor/treesit/open-tree src :hcl)
-          spans (%tree-sitter-spans src :hcl host true injections))
-      ;; Python's `""` spans the `${var.a}` between its quotes; each quote is its own piece
-      (assert= spans
-        [[4 12 :str]
-          [12 15 :__keyword__]
-          [16 17 :py-name]
-          [21 27 :__keyword__]
-          [28 29 :py-string]
-          [29 37 :str]
-          [37 38 :py-string]
-          [38 41 :str]])
-      (assert= (%tree-sitter-tree-spans tree host true 0 (count src) injections) spans)
-      (editor/treesit/free-tree tree))))
-
 ;; ---- a node's anonymous children: the parent's own tokens --------------------------------
 
 (when tsm-grammars?
@@ -1110,21 +976,6 @@
       (assert= (%tree-sitter-tree-kids tree 13 true)
         (%tree-sitter-kids tsm-field-src :ruby 13 true))
       (editor/treesit/free-tree tree))))
-
-(describe "node-children with all?: an HCL block's braces"
-  :skip-unless (tsm-installed? :hcl)
-  "no hcl grammar installed"
-  (test "the braces after a block's labels are in the block's children"
-    ;; HCL wraps each brace in a named one-character node (`block_start`, `block_end`):
-    ;; a matcher compares a child's extent with the brace token's, as it lifts a wrapper
-    (let (src "resource \"a\" \"b\" {\n  x = 1\n}\n"
-          kids (%tree-sitter-kids src :hcl 18 true))
-      (assert= (map kids (fn (k) [(:kind k) (:start k) (:end k)]))
-        '([:identifier 0 8] [:string_lit 9 12]
-           [:string_lit 13 16]
-           [:block_start 17 18]
-           [:body 21 26]
-           [:block_end 27 28])))))
 
 ;; ADR-495: a tree handle is its owner's. Before it the handles lived in one runtime-wide LRU of
 ;; 32, so a 33rd tree opened ANYWHERE — another test running beside this one — dropped the
@@ -1218,64 +1069,6 @@
                                                                      :lang :ruby}]
                                                             :faces {:ruby ruby}}))
           1)))))
-
-;; The Dockerfile and bash grammars are not built in: the test reads them from
-;; $BROOD_TEST_GRAMMARS, else bedit's grammar directory, and is skipped without them. Loaded
-;; HERE, at file load, never inside a test: a load moves the grammar epoch, and a held tree in
-;; a test running beside it would then reparse from scratch.
-(defn- tsm-load-grammar? (file-name lang)
-  (let (path (str tsm-grammar-dir "libtree-sitter-" file-name ".so"))
-    (and (file/exists? path)
-      (check-allow :discarded-catch
-        (try (do (%tree-sitter-load-grammar path lang) true) (catch _ false))))))
-(def tsm-docker?
-  (and (tsm-load-grammar? "dockerfile" :dockerfile) (tsm-load-grammar? "bash" :bash)))
-
-(when tsm-docker?
-  (describe "injections: a Dockerfile heredoc as bash"
-    ;;  0         10      17      24   29                          53  56
-    ;;  RUN <<EOT\necho a\necho b\nEOT\nRUN cat <<EOF > /x && ls\nhi\nEOF\n
-    (def tsm-docker-src "RUN <<EOT\necho a\necho b\nEOT\nRUN cat <<EOF > /x && ls\nhi\nEOF\n")
-    (def tsm-docker-host {:heredoc_marker :marker :heredoc_end :end})
-    (def tsm-docker-bash {:command_name :cmd :word :w :ERROR :err :file_redirect :redirect})
-
-    (test "the <<EOT marker and the closing EOT stay the host's; bash parses the rest"
-      (assert= (%tree-sitter-spans tsm-docker-src
-                 :dockerfile tsm-docker-host
-                 false
-                 {:rules [{:content {:kind :shell_fragment :parent :shell_command}
-                           :exclude :heredoc_marker
-                           :lang :bash}
-                           {:content :heredoc_block :exclude :heredoc_end :lang :bash}]
-                  :faces {:bash tsm-docker-bash}})
-        [[4 9 :marker]
-          [10 14 :cmd]
-          [15 16 :w]
-          [17 21 :cmd]
-          [22 23 :w]
-          [24 27 :end]
-          [32 35 :cmd]
-          [36 41 :marker]
-          [42 46 :redirect]
-          [50 52 :cmd]
-          [53 55 :cmd]
-          [56 59 :end]]))
-
-    (test "heredoc lines handed over one by one still parse as lines"
-      ;; before ADR-496 the parser saw `echo a echo b`: the second `echo` was an argument
-      (assert= (%tree-sitter-spans tsm-docker-src
-                 :dockerfile tsm-docker-host
-                 false
-                 {:rules [{:content :heredoc_line :lang :bash}] :faces {:bash tsm-docker-bash}})
-        [[4 9 :marker]
-          [10 14 :cmd]
-          [15 16 :w]
-          [17 21 :cmd]
-          [22 23 :w]
-          [24 27 :end]
-          [36 41 :marker]
-          [53 55 :cmd]
-          [56 59 :end]]))))
 
 ;; ADR-495: a holder's sweep — what the calling process owns, so it can free what it lost track of.
 (when tsm-grammars?
@@ -1386,20 +1179,6 @@
       (assert= (language-grammar-problems :ruby {:faces {:method_definition :f}})
         '("node kind `method_definition` is not in the :ruby grammar")))))
 
-;; A grammar load moves only ITS language's epoch: a held Elixir tree still reparses
-;; incrementally after the HCL grammar loads. One runtime-wide counter made every held tree of
-;; every language parse afresh whenever any grammar loaded — a file of a new language opened.
-(when (and tsm-grammars? (file/exists? (str tsm-grammar-dir "libtree-sitter-hcl.so")))
-  (describe "a grammar load leaves other languages' trees incremental"
-    (test "an Elixir tree reparses incrementally across an HCL grammar load"
-      (let (src "x = 1\ny = 2\n"
-            tree (open-tree src :elixir)
-            _ (%tree-sitter-load-grammar (str tsm-grammar-dir "libtree-sitter-hcl.so") :hcl)
-            next (update-tree tree "x = 1\ny = 23\n" :elixir))
-        (is (vector? (tree-changes next)))
-        (free-tree tree)
-        (free-tree next)))))
-
 (describe "grammar-info without a grammar"
   (test "raises, as a parse would"
     (is (check-allow :discarded-catch
@@ -1476,93 +1255,6 @@
   (test "a library with no manifest has none"
     (assert= (grammar-manifest "/nonexistent/libtree-sitter-x.so") nil)))
 
-;; A library rebuilt IN PLACE and loaded again is the new build (ADR-583). The dynamic loader
-;; answers a name it has opened with the object it already has, so before the private
-;; content-named copy this kept parsing with the first build until the process restarted.
-;; Two one-line shims export the same entry point, `tree_sitter_tsswap`, each answering a
-;; different installed grammar (JSON, then TOML) — two builds of one "language" whose node
-;; kinds tell them apart, compiled in a moment.
-(defn- tsm-shim (dir grammar out)
-  ;; a library exporting `tree_sitter_tsswap` that answers `grammar`'s language
-  (let (source (path/join dir (str "shim-" grammar ".c"))
-        entry (str "tree_sitter_" grammar))
-    (file/spit source
-      (str "extern const void *"
-        entry "(void);\n" "const void *tree_sitter_tsswap(void) { return " entry "(); }\n"))
-    (os/cmd "cc"
-      ["-shared"
-        "-fPIC"
-        "-o"
-        out
-        source
-        (str "-L" tsm-grammar-dir)
-        (str "-l:libtree-sitter-" grammar ".so")
-        (str "-Wl,-rpath," tsm-grammar-dir)])))
-
-(when (and (os/which "cc")
-        (file/exists? (str tsm-grammar-dir "libtree-sitter-json.so"))
-        (file/exists? (str tsm-grammar-dir "libtree-sitter-toml.so")))
-  ;; `:serial`: both tests load a library under `:tsswap`, and the grammar registry is the
-  ;; process's, so run side by side one read the other's entry (KI-419).
-  (describe "a grammar replaced at the same path and loaded again"
-    :serial (test "the new build is the one in use, and a held tree of it parses afresh"
-      (let (root (temp-dir "brood-grammarpin-")
-            library (path/join root "libtree-sitter-tsswap.so")
-            built-json (path/join root "json.so")
-            built-toml (path/join root "toml.so"))
-        (file/mkdir root)
-        (tsm-shim root "json" built-json)
-        (tsm-shim root "toml" built-toml)
-        (file/cp built-json library)
-        (%tree-sitter-load-grammar library :tsswap)
-        (let (first-info (grammar-info :tsswap)
-              tree (open-tree "{\"a\": 1}\n" :tsswap))
-          (is (contains? (:named first-info) :object))
-          ;; opened from a copy beside it, which is gone once mapped
-          (assert= (:loaded-via first-info) :beside)
-          (assert= (sort (file/ls root))
-            (sort ["json.so" "libtree-sitter-tsswap.so" "shim-json.c" "shim-toml.c" "toml.so"]))
-          ;; rebuilt in place: a new file at the same path
-          (file/rm library)
-          (file/cp built-toml library)
-          (%tree-sitter-load-grammar library :tsswap)
-          (let (second-info (grammar-info :tsswap))
-            (is (contains? (:named second-info) :table))
-            (refute (contains? (:named second-info) :object))
-            (assert= (:source second-info) library)
-            (refute (= (grammar-fingerprint first-info) (grammar-fingerprint second-info)))
-            ;; a parse is the new grammar's, and the held tree of the old one is not
-            ;; reparsed from: what changed is everything
-            (assert= (:kind (%tree-sitter-parse "a = 1\n" :tsswap)) :document)
-            (let (next (update-tree tree "a = 1\n" :tsswap))
-              (assert= (tree-changes next) true)
-              (free-tree next)))
-          (free-tree tree))
-        ;; the same build loaded again is the object already loaded, not a second one
-        (%tree-sitter-load-grammar library :tsswap)
-        (is (contains? (:named (grammar-info :tsswap)) :table))
-        (file/rmdir root)))
-
-    ;; A grammar directory the user cannot write: the copy goes to the user's cache directory,
-    ;; and the rebuilt library is still the one in use. (Skipped as root, who writes anyway.)
-    (test "a read-only grammar directory falls back to the cache"
-      (let (root (temp-dir "brood-grammarpin-")
-            locked (path/join root "locked")
-            library (path/join locked "libtree-sitter-tsswap.so")
-            built-json (path/join root "json.so"))
-        (file/mkdir locked)
-        (tsm-shim root "json" built-json)
-        (file/cp built-json library)
-        (os/cmd "chmod" ["555" locked])
-        (when (not (os/cmd-ok? (os/cmd "sh" ["-c" "touch \"$1/probe\"" "sh" locked])))
-          (%tree-sitter-load-grammar library :tsswap)
-          (let (info (grammar-info :tsswap))
-            (assert= (:loaded-via info) :cache)
-            (assert= (:source info) library)
-            (is (contains? (:named info) :object))))
-        (os/cmd "chmod" ["755" locked])
-        (file/rmdir root)))))
-
 (when tsm-grammars?
   (describe "node-chain"
     (test "the nodes containing an offset, outermost first, from the text or a held tree"
@@ -1592,77 +1284,9 @@
     (inc (or (string/last-index-of text "\n" (dec (count text))) -1))
     spec))
 
-(def tsm-c-indent
-  {:width 4
-   :brackets #{:compound_statement
-               :field_declaration_list :initializer_list :argument_list :parameter_list}
-   :dedent #{"case" "default"}})
-
-(describe "indent-column on a broken parse: an unclosed delimiter"
-  :skip-unless (tsm-installed? :c)
-  "no c grammar installed"
-  (test "the line below an unclosed `{` goes a level in from the opener's line"
-    (assert= (tsm-at-end "struct point {\n" :c tsm-c-indent) 4)
-    (assert= (tsm-at-end "int f() {\n    int v[] = {\n" :c tsm-c-indent) 8))
-
-  (test "a closing `}` sits at the line its opener's statement begins on"
-    (assert= (tsm-last-line "int f() {\n    while (x) {\n        y();\n}" :c tsm-c-indent) 4))
-
-  (test "a bracket in a comment or a string opens nothing"
-    (assert= (tsm-at-end "int f() { // {\n" :c tsm-c-indent) 4)
-    (assert= (tsm-at-end "int f() {\n    s = \"{\";\n" :c tsm-c-indent) 4))
-
-  (test "an opener on a continued line is measured from where its statement begins"
-    (assert= (tsm-at-end "void run(int n,\n         int t) {\n" :c tsm-c-indent) 4))
-
-  (test "below a `(` with content after it, the next line aligns under that content"
-    (assert= (tsm-at-end "int f() {\n    g(a,\n" :c tsm-c-indent) 6))
-
-  (test "a :dedent word right below the opener backs out of the level it gave"
-    (assert= (tsm-last-line "int f() {\n    switch (x) {\n    case" :c tsm-c-indent) 4))
-
-  (test "the tokens: the real ones, a held tree answering as the text"
-    (let (text "int f() {\n    s = \"{\";\n    g(1);\n"
-          tokens (%tree-sitter-tokens text :c (count text) #{"{" "}" "(" ")"})
-          tree (open-tree text :c))
-      ;; the string's `{` is none, and a clean construct before the offset is skipped whole
-      (assert= (vec (map (seq/filter tokens (fn (token) (= (:kind token) "{"))) :start)) [8])
-      (assert= (%tree-sitter-tree-tokens tree (count text) #{"{" "}" "(" ")"}) tokens)
-      (free-tree tree)))
-
-  (test "no span is empty: a node the parser inserted while recovering colours nothing"
-    (let (text "int f() {\n    if (x) {\n")
-      (is (every? (%tree-sitter-spans text :c {} #{:keywords :punctuation})
-            (fn (span) (< (first span) (second span))))))))
-
-(def tsm-lua-indent
-  {:width 2
-   :dedent {"end" 0 "else" 0 "elseif" 0 "until" 0}
-   :pairs {"function" "end" "if" "end" "do" "end" "repeat" "until"}})
-
-(describe "indent-column on a broken parse: keyword :pairs"
-  :skip-unless (tsm-installed? :lua)
-  "no lua grammar installed"
-  (test "below an unclosed keyword block, a level in"
-    (assert= (tsm-at-end "function f()\n  if x then\n" :lua tsm-lua-indent) 4))
-
-  (test "a middle word re-opens its block: the line below it goes a level in from it"
-    (assert= (tsm-at-end "function f()\n  if x then\n    a()\n  elseif y then\n"
-               :lua tsm-lua-indent)
-      4)
-    (assert= (tsm-last-line "function f()\n  if x then\n    a()\nelse" :lua tsm-lua-indent) 2))
-
-  (test "a closer sits at its opener's line"
-    (assert= (tsm-last-line "function f()\n  if x then\n    a()\nend" :lua tsm-lua-indent) 2)
-    (assert= (tsm-last-line "function f()\n  repeat\n    a()\nuntil" :lua tsm-lua-indent) 2))
-
-  (test "a keyword closer never closes past an open delimiter"
-    ;; the `end` closes the `function` inside the table, and the table stays open
-    (assert= (tsm-at-end "t = {\n  f = function() end,\n" :lua tsm-lua-indent) 2)))
-
 (describe "indent-column on a broken parse: :clauses"
-  :skip-unless (tsm-installed? :elixir)
-  "no elixir grammar installed"
+  :skip-unless (tsm-grammar? :elixir)
+  "no elixir grammar compiled in"
   (test "below a clause's `->`, a level in; its block's `end` closes the clause too"
     (let (spec {:width 2 :dedent #{"end" "else"} :pairs {"do" "end"} :clauses #{"->"}})
       (assert= (tsm-at-end "def f(x) do\n  case x do\n    1 ->\n" :elixir spec) 6)
@@ -1682,41 +1306,8 @@
                  :ruby (dissoc spec :modifiers))
         6))))
 
-(describe "indent-column on a broken parse: a continuation"
-  :skip-unless (tsm-installed? :bash)
-  "no bash grammar installed"
-  (test "a second continued line stays with the first, and the line after the run goes back"
-    (let (spec {:width 2 :continues #{"\\"}})
-      (assert= (tsm-at-end "if x; then\n  a \\\n    b \\\n" :bash spec) 4)
-      (assert= (tsm-at-end "if x; then\n  a \\\n    b\n" :bash spec) 2))))
-
-(describe "indent-column at the end of the text"
-  :skip-unless (tsm-installed? :html)
-  "no html grammar installed"
-  (test "an element the grammar closes at the end of input still encloses the line below it"
-    (assert= (tsm-at-end "<html>\n  <body>\n"
-               :html {:width 2 :brackets #{:element} :dedent #{"</"}})
-      4)))
-
 ;; ---- a face selector by a child (ADR-765) ---------------------------------------------------
-;; A coloured node is painted whole, so what tells two nodes of one kind apart must be asked of
-;; the node itself: Rust's `///` and `//` are both a `line_comment`, the first holding a
-;; `doc_comment`.
-
-(describe "face tables: :has, a child the node must have"
-  :skip-unless (tsm-installed? :rust)
-  "no rust grammar installed"
-  (test "a `line_comment` holding a `doc_comment` takes the doc face, a plain one its own"
-    (let (text "/// Doc.\n// note\nfn f() {}\n"
-          table {:line_comment :comment {:kind :line_comment :has :doc_comment} :doc}
-          spans (%tree-sitter-spans text :rust table false))
-      (assert= (vec (map spans (fn (span) [(first span) (nth span 2)]))) [[0 :doc] [9 :comment]])))
-  (test "a :has map asks the child's kind and text"
-    (let (text "/// Doc.\n//! Inner.\n"
-          table {:line_comment :comment
-                 {:kind :line_comment :has {:kind :inner_doc_comment_marker :text "!"}} :inner}
-          spans (%tree-sitter-spans text :rust table false))
-      (assert= (vec (map spans (fn (span) (nth span 2)))) [:comment :inner]))))
+;; The faces themselves, over Rust's grammar: bedit's tests/treesit_grammars_test.blsp.
 
 (describe "face-table-problems and language-names know :has"
   (test "a well-formed :has passes, a misshapen one is named"
@@ -1740,14 +1331,7 @@
                (fold (take lines index) 0 (fn (acc line) (+ acc (count line) 1)))
                spec))))))
 
-(describe "face tables: :not, a selector the node must not satisfy"
-  :skip-unless (tsm-installed? :rust)
-  "no rust grammar installed"
-  (test "an identifier not filling a call's function field takes the face; the callee none"
-    (assert= (%tree-sitter-spans "fn main() { let x = foo(y); }\n"
-               :rust {{:kind :identifier :not {:field :function}} :name}
-               false)
-      [[3 7 :name] [16 17 :name] [24 25 :name]]))
+(describe "face-table-problems and language-names know :not"
   (test "face-table-problems takes :not and names a misshapen one"
     (is (empty? (face-table-problems {{:kind :identifier :not {:parent {:kind :call}}} :x})))
     (is (not (empty? (face-table-problems {{:kind :identifier :not "call"} :x}))))
@@ -1855,87 +1439,3 @@
       {:kinds #{:then} :fields #{:x}})
     (assert= (language-names {:indent {:blocks [{:kind :then :not {:parent :rescue}}]}})
       {:kinds #{:then :rescue} :fields #{}})))
-
-;; ---- content that opens at its line's start: only the kinds named so (ADR-758) -------------
-
-(describe "indent-column: :verbatim-from-start"
-  :skip-unless (and (tsm-installed? :php) (tsm-installed? :perl))
-  "no php or perl grammar installed"
-  (test "a block comment starting a line in a function is code, indented as a one-line one is"
-    (let (spec {:width 4 :brackets #{:compound_statement} :verbatim #{:comment}})
-      ;; its second line is content, and keeps its column
-      (assert= (tsm-columns "<?php\nfunction f() {\n/* a\n b */\n$x = 1;\n}\n" :php spec)
-        [0 0 4 1 4 0])
-      (assert= (tsm-columns "<?php\nfunction f() {\n/* a */\n$x = 1;\n}\n" :php spec)
-        [0 0 4 4 0])))
-  (test "a heredoc body named in :verbatim-from-start keeps its first line where it is"
-    (let (text "sub f {\n    print <<EOT;\n  hi\n    there\nEOT\n}\n"
-          spec {:width 4 :brackets #{:block}})
-      (assert= (tsm-columns text :perl (assoc spec :verbatim-from-start #{:heredoc_content}))
-        [0 4 2 4 0 0])
-      ;; named only :verbatim, its first line is code
-      (assert= (tsm-columns text :perl (assoc spec :verbatim #{:heredoc_content})) [0 4 4 4 0 0]))))
-
-;; ---- a continuation is named, not guessed (ADR-762) -----------------------------------------
-
-(describe "indent-column on a broken parse: openers that end in no word nest"
-  :skip-unless (and (tsm-installed? :php) (tsm-installed? :scala))
-  "no php or scala grammar installed"
-  (test "PHP's `:` and Scala's `=` open a level each, nested"
-    (assert= (tsm-at-end "<?php\nif ($a):\n    if ($b):\n" :php {:width 4 :opens #{":"}}) 8)
-    (assert= (tsm-at-end "object A {\ndef f =\n  def g =\n" :scala {:width 2 :opens #{"="}}) 4))
-  (test "the same token named in :continues adds its level once"
-    (assert= (tsm-at-end "<?php\nif ($a):\n    if ($b):\n" :php {:width 4 :continues #{":"}}) 4)))
-
-;; ---- blocks bounded by sibling tokens (ADR-767) --------------------------------------------
-
-(def tsm-heex-indent
-  {:width 2
-   :brackets #{:tag}
-   :dedent #{"</"}
-   :middles #{"else"}
-   :clauses #{"->"}
-   :pairs {"do" "ending_expression_value"}
-   :token-blocks true})
-
-(describe "indent-column: :token-blocks, a block no node encloses"
-  :skip-unless (tsm-installed? :heex)
-  "no heex grammar installed"
-  (test "HEEx's `<%= if … do %>` … `<% else %>` … `<% end %>` directives bound a level"
-    (assert= (tsm-columns "<main>\n  <%= if a do %>\n    <p>x</p>\n  <% else %>\n    <ul>\n      <li>y</li>\n    </ul>\n  <% end %>\n</main>\n"
-               :heex tsm-heex-indent)
-      [0 2 4 2 4 6 4 2 0]))
-  (test "without the key, the directives' block is invisible"
-    (let (text "<%= if a do %>\n  <p>x</p>\n<% end %>\n")
-      (assert= (editor/treesit/indent-column text
-                 :heex (index-of text "  <p>")
-                 {:width 2 :brackets #{:tag} :pairs {"do" "ending_expression_value"}})
-        0))))
-
-(describe "indent-column: :token-blocks with clauses, middles and delimiters"
-  :skip-unless (tsm-installed? :heex)
-  "no heex grammar installed"
-  (test "a `case`'s clauses: each clause line backs out of the clause before, `end` out of all"
-    (assert= (tsm-columns "<div>\n  <%= case x do %>\n    <% 1 -> %>\n      a\n    <% 2 -> %>\n      b\n  <% end %>\n</div>\n"
-               :heex tsm-heex-indent)
-      [0 2 4 6 4 6 2 0]))
-  (test "a :middles word is a directive's, never text's: `else entirely` in a paragraph stays"
-    (assert= (tsm-columns "<p>\n  Something\n  else entirely\n</p>\n" :heex tsm-heex-indent)
-      [0 2 2 0]))
-  (test "a closing line that starts with a brace still dedents at its keyword"
-    ;; HEEx braces an expression with `{` and `}` tokens; the `end` after them still closes
-    (assert= (tsm-columns "<%= if a do %>\n  {@x}\n{@y} <% end %>\n" :heex tsm-heex-indent) [0 2 0]))
-  (test "the limit: a `fn` the parse has no token for reads its `->` as a clause of the `do`"
-    ;; HEEx's expression is one leaf, so its `<% end %>` closes the enclosing `do` too — the
-    ;; `z` after it would be at 2 with a vocabulary that saw the `fn`
-    (assert= (tsm-columns "<%= if a do %>\n  <%= Enum.map xs, fn y -> %>\n    <p>y</p>\n  <% end %>\n  z\n<% end %>\n"
-               :heex tsm-heex-indent)
-      [0 2 4 0 0 0])))
-
-(describe "indent-column on a broken parse: :token-blocks closers and clauses"
-  :skip-unless (tsm-installed? :heex)
-  "no heex grammar installed"
-  (test "a line's first keyword closes wherever on the line it sits, and a clause sits at the last"
-    (let (above "<main>\n  <%= case @status do %>\n    <% :ok -> %>\n      <p>\n        x\n      </p>\n")
-      (assert= (tsm-last-line (str above "<% _ -> %>") :heex tsm-heex-indent) 4)
-      (assert= (tsm-last-line (str above "<% end %>") :heex tsm-heex-indent) 2))))

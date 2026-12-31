@@ -5901,3 +5901,7 @@ lending for decimals gained nothing and was dropped.
 that the next call would not enter the latched native. Only native code follows a link (the VM's direct call asks the arm for installed code), and a
 `receive` under a native caller blocks its worker whichever tier the callee runs on, so the clear prevented nothing; what heals is the caller's own latch.
 `vm_fast_link_clear_site` is gone. No change in behaviour.
+
+**2026-12-31: the tests that need an installed grammar are bedit's.** 44 tests of the tree-sitter services asked for a grammar brood is not built with (HCL,
+C, Lua, Rust, HEEx, PHP and others) and ran in no CI; seven of them sat behind a plain `when`, so no run even said it skipped them. They moved to bedit, whose
+CI installs every grammar it declares. All 44 pass. Three tests skipped beside them needed only a bundled grammar or none, and run here now.
