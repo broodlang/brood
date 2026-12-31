@@ -5905,3 +5905,6 @@ that the next call would not enter the latched native. Only native code follows 
 **2026-12-31: the tests that need an installed grammar are bedit's.** 44 tests of the tree-sitter services asked for a grammar brood is not built with (HCL,
 C, Lua, Rust, HEEx, PHP and others) and ran in no CI; seven of them sat behind a plain `when`, so no run even said it skipped them. They moved to bedit, whose
 CI installs every grammar it declares. All 44 pass. Three tests skipped beside them needed only a bundled grammar or none, and run here now.
+
+**2026-12-31: `sdf` is gone (ADR-1037).** The native signed-distance evaluator (3,100 lines, b2d's shapes a second time) had b2d as its only caller,
+and b2d is no longer developed. A breaking removal: `sdf/*` and `%sdf-*`. The source is in the history at `7b871ad1e`, with a copy in b2d's `native/sdf`.

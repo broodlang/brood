@@ -60,7 +60,6 @@ const OFFLOAD_ALLOWED: &[&str] = &[
     // library registry is global (ADR-807).
     "%native-call",
     // A G-buffer bake marches for seconds on its own threads; its scene and request are data.
-    "%sdf-bake",
 ];
 
 struct OffloadJob {
