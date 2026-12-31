@@ -167,3 +167,51 @@ fn a_rename_to_text_that_is_no_name_is_refused_and_writes_nothing() {
         "is not a module name",
     );
 }
+
+/// `:main` names its module and function bare, where no rewrite of references looks. Each of the
+/// three commands that can rename or move an entry point has to take it along.
+#[test]
+fn a_renamed_or_moved_entry_point_is_still_the_one_that_runs() {
+    let project = Project::new("entry");
+    let manifest = |main: &str| {
+        project.write(
+            "project.blsp",
+            &format!(
+                "(project :name \"shop\" ; the :name\n  :main {main}\n  :version \"0.1.0\")\n"
+            ),
+        )
+    };
+    let runs = |step: &str, main: &str| {
+        let text = project.read("project.blsp");
+        assert!(text.contains(&format!(":main {main}\n")), "{step}: {text}");
+        let (code, out) = project.nest(&["run"]);
+        assert_eq!(code, Some(0), "{step}: {out}");
+        assert!(out.contains("open for business"), "{step}: {out}");
+    };
+    let does = |args: &[&str]| {
+        let (code, out) = project.nest(args);
+        assert_eq!(code, Some(0), "{args:?}: {out}");
+    };
+    project.write(
+        "src/till.blsp",
+        "(defmodule till)\n\n(defn main () (io/puts \"open for business\"))\n\n(defn other () 1)\n",
+    );
+    manifest("till");
+    runs("as written", "till");
+
+    does(&["rename-module", "till", "desk"]);
+    runs("module renamed", "desk");
+    does(&["rename", "desk/main", "desk/start"]);
+    runs("function renamed", "(desk start)");
+    does(&["rename-module", "desk", "front/desk"]);
+    runs("module renamed under a pair", "(front/desk start)");
+    does(&["move", "src/front/desk.blsp", "src/pricing.blsp", "start"]);
+    runs("function moved", "(pricing start)");
+    does(&["rename", "pricing/start", "pricing/main"]);
+    runs("renamed to the default", "pricing");
+
+    // What `:main` does not name leaves it alone.
+    does(&["rename", "pricing/add", "pricing/plus"]);
+    does(&["rename-module", "front/desk", "price"]);
+    runs("others renamed", "pricing");
+}

@@ -642,7 +642,11 @@ that window failed to parse, which made the add roll its own manifest edit back 
     (fn (root)
       (if (empty? (package-locked-deps))
         (do (io/puts "package: no dependencies declared") nil)
-        (let (lock (package-lock-without (read-lockfile root)
+        (let (known (append (map (package-locked-deps) :name) (map (read-lockfile root) first))
+              unknown (seq/reject names (fn (name) (includes? known (symbol name))))
+              _ (when (not (empty? unknown))
+                  (error "package: " (string/join unknown ", ") " is not a dependency"))
+              lock (package-lock-without (read-lockfile root)
                      (map names symbol))
               entries (resolve-deps root (package-locked-deps) lock))
           ;; Reject a namespace collision before writing the lock —

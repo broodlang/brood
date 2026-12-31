@@ -16,6 +16,30 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-502 — a renamed or moved entry point left a project that does not start ✅ fixed 2026-12-31
+
+**Symptom.** With `:main shop`, `nest rename-module shop store` said what it changed, exit 0; the next `nest run` said "`:main` names module 'shop', which
+does not exist". `nest rename shop/main shop/start`, and `nest move` of the entry function, did the same.
+
+**Cause.** `:main` writes a module as a bare symbol and a function as a bare name (`shop`, or `(shop start)`). The rewrites change qualified names and the
+clauses that name a module, and rightly leave any other bare symbol alone.
+
+**Fix.** `main-entry-text` (`std/tool/codemod.blsp`) moves the root manifest's `:main` along, in all three commands. Guard: `rename_command.rs`, one entry point
+taken through all three, run after each step.
+
+## KI-501 — `nest doc MODULE` did not know the project's modules ✅ fixed 2026-12-31
+
+**Symptom.** In a project, `nest doc shop` said "cannot find module 'shop'"; `nest doc` alone printed it. `nest update nothere` said "updated nothere (1
+locked)". `nest doctest absent.md` printed a trace from inside `doctest`.
+
+**Cause.** `run-doc` asked for the module without setting up the project, so its sources and its dependencies' were on no load path. `update` dropped the names
+from the lock and never asked whether one was there.
+
+**Why it survived.** No test ran the three with a project's own names. Found by running every `nest` command and flag by hand in a small project.
+
+**Fix.** `run-doc` loads the project first, unless the module is the library's, whose docs then do not depend on a project that loads. `package/update` refuses a
+name that is neither declared nor locked. Guard: `project_commands.rs`.
+
 ## KI-500 — a dependency's own `:path` was read from the project's root ✅ fixed 2026-12-31
 
 **Symptom.** An app names `[mid :path "../libs/mid"]`, and `libs/mid` names `[kern :path "../kern"]`: `nest fetch` in the app said "`:path` dependency kern

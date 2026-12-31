@@ -5931,3 +5931,6 @@ quarter of the memory with it; brood uses the formats for nothing itself.
 
 **2026-12-31: a dependency's own `:path` is relative to its manifest, as documented (KI-500).** It was joined to the project's root, which agrees only while
 every package sits in one directory. The lock records such a path from the root.
+
+**2026-12-31: every `nest` command and flag, run by hand in a small project (KI-501, KI-502).** `nest doc MODULE` finds the project's modules, `nest update`
+refuses a name that is no dependency, `nest doctest` names a file it cannot read, and the manifest's `:main` follows a rename or a move of the entry point.

@@ -70,6 +70,29 @@ path component: a `.gitignore` or a `.gitkeep` does not make its directory a che
                           directory (string/join (take components (or at 0)) "/"))
                       (when (not (includes? ["" "."] directory)) (str directory "/")))))))
 
+;; `:main` names a module by a bare symbol and a function by its bare name (`shop`, which means
+;; `shop/main`, or `(shop start)`), so no rewrite of references sees it; a renamed or moved entry
+;; point left there is a project that does not start.
+(defn- main-entry-text (text module function to-module to-function)
+  "The manifest `text` with its `:main` following `module`'s `function` to `to-module`'s
+`to-function`; unchanged when it names another. A nil `function` is any of the module's, each
+keeping its name."
+  (regex/replace text
+    (str ":main(\\s+)(?:\\(\\s*"
+      (regex/escape module)
+      "\\s+([^\\s()]+)\\s*\\)|"
+      (regex/escape module)
+      ")([\\s)])")
+    (fn (found)
+      (let ([gap named end] (vec (map (:groups found) :text))
+            entry (or named "main")
+            target (or to-function entry))
+        (if (or (nil? function) (= function entry))
+          (str ":main" gap (if (= target "main") to-module (str "(" to-module " " target ")")) end)
+          (:text found))))))
+
+(defn- manifest? (file) (= (path/normalize file) "project.blsp"))
+
 (defn- project-blsp ()
   "Every .blsp file under the current directory, skipping .git, vendored _deps and any nested
 checkout ([[nested-checkouts]])."
@@ -982,7 +1005,12 @@ be made (nothing is written then).
               rewrites (seq/keep (seq/filter others (fn (f) (lossless? (file/slurp f))))
                          (fn (f)
                            (let (before (file/slurp f)
-                                 after (move-references-text before from to (:moved result)))
+                                 references (move-references-text before from to (:moved result))
+                                 after (if (manifest? f)
+                                         (fold (:moved result)
+                                           references
+                                           (fn (text name) (main-entry-text text from name to nil)))
+                                         references))
                              (when (not (= before after)) [f after]))))
               changed (map rewrites first))
           (do
@@ -1155,7 +1183,10 @@ then).
                   changed (seq/keep readable
                             (fn (file)
                               (let (text (file/slurp file)
-                                    renamed (rename-text text))
+                                    references (rename-text text)
+                                    renamed (if (manifest? file)
+                                              (main-entry-text references from nil to nil)
+                                              references))
                                 (when (not (= text renamed)) (file/spit file renamed) file)))))
               (file/mkdir (path/dirname destination))
               (file/move source destination)
@@ -1284,7 +1315,11 @@ where `old` is used, or when no file declares the module.
               changed (seq/keep readable
                         (fn (file)
                           (let (text (file/slurp file)
-                                renamed (rename-global-text text module old new-name project-name))
+                                references (rename-global-text text
+                                             module old new-name project-name)
+                                renamed (if (manifest? file)
+                                          (main-entry-text references module old module new-name)
+                                          references))
                             (when (not (= text renamed)) (file/spit file renamed) file)))))
           (doseq (file changed) (io/puts "  changed:" file))
           (doseq (file (seq/reject files (fn (file) (contains? (into #{} readable) file))))

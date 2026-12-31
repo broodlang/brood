@@ -52,6 +52,71 @@ fn project(tag: &str, options: &str) -> TempDir {
     dir
 }
 
+/// `shop` with a `:path` dependency `util`, whose one function `shop` calls.
+fn project_with_util(tag: &str) -> TempDir {
+    let dir = project(tag, ":dependencies [[util :path \"../util\"]]");
+    write(
+        &dir.path.join("util/project.blsp"),
+        "(project :name \"util\" :version \"0.1.0\")\n",
+    );
+    write(
+        &dir.path.join("util/src/util.blsp"),
+        "(defmodule util \"Helpers of the shop.\")\n\n(defn twice (amount) \"Double it.\" (* amount 2))\n",
+    );
+    dir
+}
+
+#[test]
+fn doc_prints_a_module_of_the_project_of_a_dependency_and_of_the_library() {
+    let dir = project_with_util("doc");
+    let root = dir.path.join("shop");
+    for (module, says) in [
+        ("shop", "Big or small."),
+        ("util", "Double it."),
+        ("string", "# module string"),
+    ] {
+        let (text, ok) = nest(&root, &["doc", module]);
+        assert!(ok && text.contains(says), "{module}: {text}");
+    }
+    let (text, ok) = nest(&root, &["doc", "absent"]);
+    assert!(
+        !ok && text.contains("cannot find module 'absent'"),
+        "{text}"
+    );
+
+    // The library's own docs do not wait for a project that does not load.
+    write(&root.join("src/shop.blsp"), "(defmodule shop");
+    let (text, ok) = nest(&root, &["doc", "string"]);
+    assert!(ok && text.contains("# module string"), "{text}");
+}
+
+#[test]
+fn update_refuses_a_name_that_is_no_dependency() {
+    let dir = project_with_util("update");
+    let root = dir.path.join("shop");
+    let (text, ok) = nest(&root, &["update", "util"]);
+    assert!(ok && text.contains("updated util"), "{text}");
+    let (text, ok) = nest(&root, &["update", "util", "absent"]);
+    assert!(!ok, "{text}");
+    assert!(text.contains("absent is not a dependency"), "{text}");
+    assert!(!text.contains("updated"), "{text}");
+}
+
+#[test]
+fn doctest_names_a_file_it_cannot_read() {
+    let dir = project("doctest", "");
+    let root = dir.path.join("shop");
+    for file in ["absent.md", "absent.blsp"] {
+        let (text, ok) = nest(&root, &["doctest", file]);
+        assert!(!ok, "{text}");
+        assert!(
+            text.contains(&format!("nest doctest: cannot read {file}")),
+            "{text}"
+        );
+        assert!(!text.contains("    at "), "a trace: {text}");
+    }
+}
+
 #[test]
 fn docs_writes_the_site_where_it_is_told() {
     let dir = project("docs", "");

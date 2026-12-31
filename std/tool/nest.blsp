@@ -658,7 +658,13 @@ so at the CLI boundary and returns false (exit 2), rather than a trace from deep
   (let (all (get (get options :flags) "--all") module (first (get options :positionals)))
     (cond
       all (do (io/puts (docs/document-all)) 0)
-      module (do (io/puts (docs/generate module)) 0)
+      module
+        (do
+          ;; a module of the project, or of its dependencies, is found once the project is set up;
+          ;; one of the standard library needs no project, and is not held up by one
+          (when (not (%builtin-module module)) (load-project-image))
+          (io/puts (docs/generate module))
+          0)
       (require-project "doc"
         "For the builtin reference: nest doc --all; for one module: nest doc <module>")
         (do (io/puts (docs/generate)) 0)
@@ -675,7 +681,7 @@ so at the CLI boundary and returns false (exit 2), rather than a trace from deep
       2)))
 
 (defn- run-doctest (options)
-  (if (require-project "doctest" nil)
+  (if (and (require-project "doctest" nil) (readable-files? "doctest" (get options :positionals)))
     (let (files (get options :positionals)
           sources (seq/filter files (fn (f) (string/ends-with? f ".blsp")))
           markdown (seq/filter files (fn (f) (not (string/ends-with? f ".blsp"))))

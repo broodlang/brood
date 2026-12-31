@@ -135,7 +135,9 @@ fn a_tool_refusal_names_the_command_not_the_tool_source() {
     let (code, _, err) = nest_in(&proj, &["doc", "no-such-module"]);
     assert_eq!(code, 1, "{err}");
     assert!(
-        err.starts_with("nest doc: cannot find module 'no-such-module'"),
+        // after the lines that say the project was built
+        err.lines()
+            .any(|line| line == "nest doc: cannot find module 'no-such-module'"),
         "{err}"
     );
     assert!(!err.contains("std/tool/"), "{err}");
