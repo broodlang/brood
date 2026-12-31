@@ -72,7 +72,7 @@
 
 ;; An assertion used to answer nil: `(and (is a) (is b))` ended at its first and `every?` at its
 ;; first element, and 49 assertions of this suite had never run (2026-12-31).
-(defmacro assertion-outcome (form) `(try (do ~form :passed) (catch _ :failed)))
+(defn- assertion-outcome (assertions) (try (do (assertions) :passed) (catch _ :failed)))
 
 (describe "test: a passing assertion is true, so what follows it runs"
   (test "every assertion"
@@ -82,10 +82,10 @@
     (assert= (assert-error (error "raised")) true)
     (assert= (check-property 3 (property/int 0 9) number?) true))
   (test "joined by `and`"
-    (assert= (assertion-outcome (and (is true) (is false))) :failed)
-    (assert= (assertion-outcome (and (refute false) (refute true))) :failed)
-    (assert= (assertion-outcome (and (assert= 1 1) (assert= 1 2))) :failed)
-    (assert= (assertion-outcome (and (assert= 1 1) (is true))) :passed))
+    (assert= (assertion-outcome (fn () (and (is true) (is false)))) :failed)
+    (assert= (assertion-outcome (fn () (and (refute false) (refute true)))) :failed)
+    (assert= (assertion-outcome (fn () (and (assert= 1 1) (assert= 1 2)))) :failed)
+    (assert= (assertion-outcome (fn () (and (assert= 1 1) (is true)))) :passed))
   (test "in the predicate of `every?`"
-    (assert= (assertion-outcome (every? [1 2] (fn (value) (assert= value 1)))) :failed)
-    (assert= (assertion-outcome (every? [1 1] (fn (value) (assert= value 1)))) :passed)))
+    (assert= (assertion-outcome (fn () (every? [1 2] (fn (value) (assert= value 1))))) :failed)
+    (assert= (assertion-outcome (fn () (every? [1 1] (fn (value) (assert= value 1))))) :passed)))
