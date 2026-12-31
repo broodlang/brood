@@ -5942,3 +5942,6 @@ It overwrote them all before, and said so afterwards.
 token is found before the bump is committed; and what else is staged stays out of the release commit.
 
 **2026-12-31: `nest publish` names what is not committed or not in git, and asks before it goes on (ADR-1039).** `--allow-dirty` skips the question, not the warning.
+
+**2027-01-01: files reloaded together see each other's new names (KI-504).** A deploy of a new function and the file that uses it, by its bare name, said it had worked
+and left the name unbound in the running program.

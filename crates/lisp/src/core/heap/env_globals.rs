@@ -2030,18 +2030,36 @@ impl Heap {
     }
 
     /// The bound symbols whose spelling satisfies `keep`, in the table's iteration order —
-    /// the same order [`Heap::global_symbols`] yields them in. For the module-prefix scans
+    /// the same order [`Heap::global_symbols`] yields them in — and then those only this
+    /// process's own open load has defined, as its lookups find them ([`Self::staged_lookup`]):
+    /// of several files loaded as one, a later one refers what an earlier one defines (KI-504).
+    /// For the module-prefix scans
     /// (`%refer`'s refer-all, the checker's module walk): the test reads each name as a
     /// borrowed `&str` under the read lock, so a scan that keeps a few dozen of ten
     /// thousand globals neither copies the whole key set nor allocates a spelling per
     /// global. `keep` must not touch the global table (it runs under its lock).
     pub fn global_symbols_where(&self, mut keep: impl FnMut(&'static str) -> bool) -> Vec<Symbol> {
-        self.runtime
+        let mut found: Vec<Symbol> = self
+            .runtime
             .globals_read()
             .keys()
             .copied()
             .filter(|global| keep(crate::core::value::symbol_name_ref(*global)))
-            .collect()
+            .collect();
+        let Some(cold) = self.cold().filter(|cold| !cold.load_stages.is_empty()) else {
+            return found;
+        };
+        found.retain(|global| !matches!(self.staged_lookup(*global), Some(None)));
+        let mut seen: std::collections::HashSet<Symbol> = found.iter().copied().collect();
+        for global in cold.load_stages.iter().flat_map(|st| st.bindings.keys()) {
+            if keep(crate::core::value::symbol_name_ref(*global))
+                && matches!(self.staged_lookup(*global), Some(Some(_)))
+                && seen.insert(*global)
+            {
+                found.push(*global);
+            }
+        }
+        found
     }
 
     /// The public exports of module `prefix` (a `mod/` segment, trailing slash included) as

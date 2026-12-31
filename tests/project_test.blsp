@@ -1515,7 +1515,31 @@
       (file/spit (path/join root "src/later.blsp")
         "(defmodule later \"f\")\n(defn later-answer () 7)\n")
       (project/reload-changed root)
-      (assert= (bound? 'namedapp/later/later-answer) true))))
+      (assert= (bound? 'namedapp/later/later-answer) true)))
+  ;; KI-504: `(:use …)` listed the published names only, and files loaded as one publish last
+  :isolated (test "a name new in one changed file is referred by another, across processes"
+    (let (root (pt-fixture)
+          maker (path/join root "src/maker.blsp")
+          taker (path/join root "src/taker.blsp"))
+      (file/spit maker "(defmodule maker \"f\")\n(defn made () 1)\n")
+      (file/spit taker "(defmodule taker \"f\" (:use maker))\n(defn taken () (made))\n")
+      (project/setup root)
+      (project/load-sources root)
+      (file/spit maker
+        "(defmodule maker \"f\")\n(defn made () 1)\n(defn added () [:added (hidden)])\n(defn- hidden () 2)\n(defmacro doubled (form) `(* 2 ~form))\n")
+      (file/spit (path/join root "src/fresh.blsp")
+        "(defmodule fresh \"f\")\n(defn first-seen () :fresh)\n")
+      (file/spit taker
+        "(defmodule taker \"f\" (:use maker) (:use fresh))\n(defn taken () [(made) (added) (doubled 4) (first-seen)])\n(defn hidden () :own)\n")
+      ;; reloaded in one process, called in others
+      (let (me (self))
+        (spawn (do (project/reload-changed root) (send me :reloaded)))
+        (receive (:reloaded nil) (after 30000 (error "no reload")))
+        (doseq (_ (range 8))
+          (spawn (send me [:taken ((reflect/eval 'taker/taken)) ((reflect/eval 'taker/hidden))])))
+        (doseq (_ (range 8))
+          (assert= (receive ([:taken answer own] [answer own]) (after 30000 :nothing))
+            [[1 [:added 2] 8 :fresh] :own]))))))
 
 ;; ---- an unknown manifest key: warned, with a "did you mean" (ADR-760) ----------
 (describe "project: an unknown manifest key"

@@ -16,6 +16,19 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-504 — a deploy of several files left a new name unbound, and the program died ✅ fixed 2027-01-01
+
+**Symptom.** Add a function to one file, call it by its bare name from another that has `(:use …)` of the first, and `nest deploy` both. It said "2 file(s) loaded",
+exit 0; the program then raised `unbound symbol` at the first call. A whole new module did the same. Deployed one after the other, or called by the full
+name, it worked. Everything that calls `project/reload-changed` had it: the language server and the editor's eval server too. Since ADR-1018 (2026-12-27).
+
+**Cause.** ADR-1018 loads the changed files as one load, whose definitions are staged in the loading process and published at the end. A lookup reads the staged
+names first; `Heap::global_symbols_where`, which `%refer` lists a module's names with, read only the published table. The check before the deploy passes, as
+it loads the files afresh, one published after the other.
+
+**Fix.** `global_symbols_where` adds what this process's open loads have defined, and leaves out what they have removed. Guards: `project_test.blsp` (reloaded in one
+process, called in eight others) and `deploy.rs`. The deploy test had added a module before, and called it by its full name.
+
 ## KI-503 — `nest publish --bump` committed or released what it should not ✅ fixed 2026-12-31
 
 **Symptom.** Three, found by hand against a stand-in registry. `--bump banana` published a patch release. Without a token, `--bump patch` committed the bump and

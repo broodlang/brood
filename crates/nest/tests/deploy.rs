@@ -154,6 +154,21 @@ fn a_running_program_takes_only_what_passed_the_check() {
     assert!(added.status.success(), "{}", text(&added));
     wait_for_state(&project, "42");
 
+    // A function new in one file, and referred to by its bare name in another (KI-504).
+    source(
+        "later.blsp",
+        "(defmodule later)\n(defn answer () 42)\n(defn next-answer () 43)\n",
+    );
+    source(
+        "counter.blsp",
+        &AFTER
+            .replace("(defmodule counter)", "(defmodule counter (:use later))")
+            .replace("(get state :total)", "(next-answer)"),
+    );
+    let referred = deploy();
+    assert!(referred.status.success(), "{}", text(&referred));
+    wait_for_state(&project, "43");
+
     // The new code runs and the state that could not be changed is kept: said, and exit 1.
     source(
         "counter.blsp",
