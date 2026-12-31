@@ -164,7 +164,7 @@ TOFU-pinned signing key, nil for an unsigned package)."
     :version version
     :sha256 checksum
     :pubkey pubkey
-    :deps (package-cache/manifest-deps (path/join target "project.blsp"))))
+    :deps (package-cache/fetched-deps target (get dep :name))))
 
 (defn- fetch-release (dep base target name version locked-pubkey)
   (let (meta (get-json (release-url base name version)))

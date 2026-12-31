@@ -5928,3 +5928,6 @@ no test ran (`docs`, `profile`, `dap`, `native build`, `test --cover-branches`) 
 **2026-12-31: the window's GPU device has the block-compressed picture formats, where the card does.** `request_device` asks for
 `TEXTURE_COMPRESSION_BC` as it asks for timestamps: a kernel that draws on the device (ADR-987) can ask for nothing of its own. b3d packs a picture in a
 quarter of the memory with it; brood uses the formats for nothing itself.
+
+**2026-12-31: a dependency's own `:path` is relative to its manifest, as documented (KI-500).** It was joined to the project's root, which agrees only while
+every package sits in one directory. The lock records such a path from the root.

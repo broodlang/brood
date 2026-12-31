@@ -93,14 +93,14 @@
     (let (root (pkg-fixture-root))
       (pkg-write-project root
         "a" "a" "(defn f () 1)" " :dependencies [[b :path \"../b\"]]")
-      (assert= (package-cache/manifest-deps (path/join root "project.blsp"))
+      (assert= (package-cache/manifest-deps root ".")
         (list (assoc (dep-path 'b "../b") :optional false)))))
   (test "a manifest without :dependencies yields nil"
     (let (root (pkg-fixture-root))
       (pkg-write-project root "a" "a" "(defn f () 1)" "")
-      (assert= (package-cache/manifest-deps (path/join root "project.blsp")) nil)))
+      (assert= (package-cache/manifest-deps root ".") nil)))
   (test "a missing manifest yields nil"
-    (assert= (package-cache/manifest-deps "/tmp/does-not-exist-xyz/project.blsp") nil)))
+    (assert= (package-cache/manifest-deps "/tmp/does-not-exist-xyz" ".") nil)))
 
 (describe "package: resolving :path deps"
   (test "a single path dep resolves to an entry with name/kind/path/sha/deps"
@@ -130,6 +130,45 @@
       (pkg-write-project app "app" "main" "(defn main () 1)" " :dependencies [[a :path \"../a\"]]")
       (let (entries (resolve-deps app (list (dep-path 'a "../a")) nil))
         (assert= (map entries (fn (e) (get e :name))) (list 'a 'b)))))
+  (test "a dependency's own :path is relative to ITS manifest, not to the project's"
+    (let (parent (pkg-fixture-root)
+          app (path/join parent "app"))
+      (pkg-write-project (path/join parent "libs/b") "b" "b" "(defn bf () 1)" "")
+      (pkg-write-project (path/join parent "libs/a")
+        "a" "a" "(defn af () 1)" " :dependencies [[b :path \"../b\"]]")
+      (pkg-write-project (path/join parent "libs/deep/c")
+        "c" "c" "(defn cf () 1)" " :dependencies [[b :path \"../../b\"]]")
+      ;; what the old reading, from the project's root, would have found
+      (pkg-write-project (path/join parent "b") "wrong" "wrong" "(defn wf () 1)" "")
+      (pkg-write-project app "app" "main" "(defn main () 1)" "")
+      ;; `a` and `c` spell one directory differently: the same source, so no conflict
+      (let (entries (resolve-deps app
+                      (list (dep-path 'a "../libs/a") (dep-path 'c "../libs/deep/c"))
+                      nil))
+        (assert= (map entries (fn (e) [(get e :name) (get e :path)]))
+          (list ['a "../libs/a"] ['c "../libs/deep/c"] ['b "../libs/b"])))
+      ;; two different directories under one name are still refused
+      (pkg-write-project (path/join parent "other/d")
+        "d" "d" "(defn df () 1)" " :dependencies [[b :path \"../../b\"]]")
+      (is (includes? (try
+                       (resolve-deps app
+                         (list (dep-path 'a "../libs/a") (dep-path 'd "../other/d"))
+                         nil)
+                       (catch e (error-message e)))
+            "required at both"))))
+  (test "an absolute :path in a dependency's manifest stands as written"
+    (let (parent (pkg-fixture-root)
+          far (path/join parent "far/b")
+          app (path/join parent "app"))
+      (pkg-write-project far "b" "b" "(defn bf () 1)" "")
+      (pkg-write-project (path/join parent "libs/a")
+        "a"
+        "a"
+        "(defn af () 1)"
+        (str " :dependencies [[b :path \"" far "\"]]"))
+      (pkg-write-project app "app" "main" "(defn main () 1)" "")
+      (assert= (map (resolve-deps app (list (dep-path 'a "../libs/a")) nil) (fn (e) (get e :path)))
+        (list "../libs/a" far))))
   (test "a missing path dep is a clear error"
     (let (app (pkg-fixture-root))
       (pkg-write-project app "app" "main" "(defn main () 1)" "")
@@ -252,6 +291,19 @@
             (is (file/dir? (path/join (path/join app-dir "_deps") "greeter")))
             (is (file/exists? (path/join (path/join (path/join app-dir "_deps") "greeter")
                                 ".brood-pkg.blsp"))))))))
+  (test "a fetched package's own :path is inside its checkout"
+    (let (parent (pkg-fixture-root)
+          engine (path/join parent "engine")
+          app (path/join parent "app"))
+      (pkg-write-project (path/join engine "parts/wheel") "wheel" "wheel" "(defn turn () 1)" "")
+      (pkg-write-project engine
+        "engine" "engine" "(defn go () 1)" " :dependencies [[wheel :path \"parts/wheel\"]]")
+      (let (url (pkg-git-init engine))
+        (pkg-git-tag engine "v1.0.0")
+        (pkg-write-project app "app" "main" "(defn main () 1)" "")
+        (let (entries (resolve-deps app (list (dep-git 'engine url "v1.0.0" nil)) nil))
+          (assert= (map entries :name) (list 'engine 'wheel))
+          (assert= (get (second entries) :path) "_deps/engine/parts/wheel")))))
   (test "a second resolve reuses the locked commit (cache hit, no re-clone)"
     (let (parent (pkg-fixture-root)
           dep-dir (path/join parent "greeter")

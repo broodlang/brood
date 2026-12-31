@@ -307,7 +307,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
     ;; pins nothing and only rewrote the lock whenever that tree changed.
     (assoc dep
       :resolved-path abs
-      :deps (package-cache/manifest-deps (path/join abs "project.blsp")))))
+      :deps (package-cache/manifest-deps abs (get dep :path)))))
 
 ;; --- git deps (ADR-037 Slice 2) ---------------------------------------------
 ;; A git dep is cloned into _deps/<name>/ and pinned to an exact commit. The
@@ -414,7 +414,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
         :commit commit
         :resolved-path target
         :sha256 (package-reuse-or-hash locked commit target)
-        :deps (package-cache/manifest-deps (path/join target "project.blsp")))
+        :deps (package-cache/fetched-deps target name))
       ;; Cache miss: (re)clone the pinned commit, hash the tree, record the meta.
       (do
         (when (file/dir? target) (%rm-rf target))
@@ -427,7 +427,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
             :commit commit
             :resolved-path target
             :sha256 sha
-            :deps (package-cache/manifest-deps (path/join target "project.blsp"))))))))
+            :deps (package-cache/fetched-deps target name)))))))
 
 ;; The locked sha when it's for this exact commit; otherwise hash the tree.
 (defn- package-reuse-or-hash (locked commit target)
@@ -453,7 +453,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
     (if (package-cache/stamped? target :sha256 sha)
       (assoc dep
         :resolved-path target
-        :deps (package-cache/manifest-deps (path/join target "project.blsp")))
+        :deps (package-cache/fetched-deps target name))
       (let (bytes (package-cache/fetch-bytes url)
             got (hash/sha256-bytes bytes))
         (when (not (= got sha))
@@ -464,7 +464,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
         (package-cache/write-stamp target :tarball url :sha256 sha)
         (assoc dep
           :resolved-path target
-          :deps (package-cache/manifest-deps (path/join target "project.blsp")))))))
+          :deps (package-cache/fetched-deps target name))))))
 
 ;; Two resolutions of the same name must agree on their source. Different kinds can
 ;; never agree (checked here, since it is the one rule that is *about* the pair rather

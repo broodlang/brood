@@ -16,6 +16,19 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-500 — a dependency's own `:path` was read from the project's root ✅ fixed 2026-12-31
+
+**Symptom.** An app names `[mid :path "../libs/mid"]`, and `libs/mid` names `[kern :path "../kern"]`: `nest fetch` in the app said "`:path` dependency kern
+not found at app/../kern". With a directory of that name beside the app, it took that one. A package fetched from git could not name one inside its own checkout.
+
+**Cause.** The walk joined every `:path` to the root. `docs/packages.md` says a `:path` is relative to the manifest.
+
+**Why it survived.** With all packages in one directory the two readings agree, and every test and every sibling checkout is laid out so.
+
+**Fix.** `package-cache/manifest-deps` writes each `:path` a dependency brings from the project's root as it reads the manifest, so the lock, `nest tree` and the
+check that two requests mean one source all see one spelling. A lock written the old way is corrected by the next `nest fetch`, `test` or `run`. Guard: three
+tests in `package_test.blsp`.
+
 ## KI-499 — `nest native build` could not find a `:path` dependency ✅ fixed 2026-12-31
 
 **Symptom.** With `:dependencies [[dep :path "../dep"]] :native-from [dep]`, `nest native build` said "dep is not here (no …/_deps/dep/project.blsp) — run

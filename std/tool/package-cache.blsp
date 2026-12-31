@@ -52,9 +52,25 @@ it. It knows no dependency kind and no registry; `package` and `package-registry
 ;; form; if it's a `(project …)` call, pull :dependencies from its plist and
 ;; normalise with the manifest parser. Avoids `reflect/load`, which would clobber the
 ;; root project's *project-* globals.
-(defn- manifest-deps (manifest-path)
-  (let (options (project/read-manifest manifest-path))
-    (when options (project/parse-deps (plist-get options :dependencies)))))
+;;
+;; A manifest's `:path` is relative to that manifest; the walk, the lock and the "same source?"
+;; check read every path from the PROJECT's root. So it is translated here, as it is read, with
+;; `from-root` the package's own path from there. The `..`s are folded so two packages that mean
+;; one directory name it alike; an absolute path stays itself through `join`.
+(defn- manifest-deps (directory from-root)
+  (let (options (project/read-manifest (path/join directory "project.blsp")))
+    (when options
+      (map (project/parse-deps (plist-get options :dependencies))
+        (fn (dep)
+          (let (written (get dep :path))
+            ; nil for the fetched kinds
+            (if (string? written)
+              (assoc dep :path (path/normalize (path/join from-root written)))
+              dep)))))))
+
+;; … of a package that was fetched to `directory`, its place under `_deps/`.
+(defn- fetched-deps (directory name)
+  (manifest-deps directory (path/join "_deps" (->string name))))
 
 ;; --- the cache directory ------------------------------------------------------
 
