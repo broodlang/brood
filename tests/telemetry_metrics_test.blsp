@@ -411,7 +411,7 @@
 ;; ---- stopping ends the process -----------------------------------------------
 ;; The blocks above stop what they started and look no further, so a stop that did nothing
 ;; passed them all and left its process running.
-(defn- ends-by? (watched stopping)
+(defn- ends-by? (watched:pid stopping)
   "Whether the live process `watched` ends once `stopping` has run."
   (let (alive (proc/alive? watched)
         watching (monitor watched))
@@ -421,7 +421,7 @@
 (describe "telemetry — stopping ends the process"
   :isolated (test "the listener"
     (start)
-    (is (ends-by? (telemetry/pid) stop)))
+    (is (ends-by? (or (telemetry/pid) (error "no listener is running")) stop)))
   (test "a node watcher"
     (let (watcher (watch-nodes 20)) (is (ends-by? watcher (fn () (stop-watch-nodes watcher))))))
   (test "a vitals watcher"

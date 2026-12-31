@@ -73,7 +73,7 @@
   (test "set-level lets `debug` through, and stop-logger ends the logger"
     (let (me (self)
           running (start-logger {:level :info :backends [(lt-collect me)]})
-          watching (monitor (logger)))
+          watching (monitor (or (logger) (/error "no logger is running"))))
       (debug "too-quiet")
       (set-level :debug)
       (debug "heard")
