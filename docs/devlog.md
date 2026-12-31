@@ -5924,3 +5924,7 @@ no test ran (`docs`, `profile`, `dap`, `native build`, `test --cover-branches`) 
 
 **2026-12-31: `nest native build` finds a `:path` dependency of a dependency too (KI-499).** The lock is what records where it sits; the build looked in
 `_deps/` for it, and `nest fetch`, which it advised, puts nothing there.
+
+**2026-12-31: the window's GPU device has the block-compressed picture formats, where the card does.** `request_device` asks for
+`TEXTURE_COMPRESSION_BC` as it asks for timestamps: a kernel that draws on the device (ADR-987) can ask for nothing of its own. b3d packs a picture in a
+quarter of the memory with it; brood uses the formats for nothing itself.

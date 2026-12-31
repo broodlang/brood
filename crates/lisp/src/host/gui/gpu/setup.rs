@@ -607,6 +607,9 @@ pub(super) fn request_device(
             // and the depth test before a fragment runs where it has it, for a fragment shader with
             // atomics
             | (adapter.features() & wgpu::Features::SHADER_EARLY_DEPTH_TEST)
+            // and the block-compressed picture formats where it has them (every desktop card, and Apple's
+            // since the M1): a kernel's pictures in a quarter of the memory
+            | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC)
             // and a pipeline cache where it has one (Vulkan): the pipelines' compiled code kept
             // on disk between runs, so a new build's first frame is not every pipeline compiled
             // from nothing (`pipeline_cache`)
