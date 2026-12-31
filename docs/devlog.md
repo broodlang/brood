@@ -5921,3 +5921,6 @@ The two renames are held by `rename_command.rs`; the others were tried by hand (
 
 **2026-12-31: `nest native build` finds a `:path` dependency, and `nest profile --function` refuses a name that is not there (KI-499).** The five commands
 no test ran (`docs`, `profile`, `dap`, `native build`, `test --cover-branches`) are run by one now, `project_commands.rs`, and two of them were wrong.
+
+**2026-12-31: `nest native build` finds a `:path` dependency of a dependency too (KI-499).** The lock is what records where it sits; the build looked in
+`_deps/` for it, and `nest fetch`, which it advised, puts nothing there.

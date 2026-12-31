@@ -147,6 +147,47 @@ fn native_build_builds_a_path_dependency_in_its_own_directory() {
     }
 }
 
+/// A `:path` dependency that a dependency brings is in no manifest of the project's own; the
+/// lock is what says where it sits.
+#[cfg(unix)]
+#[test]
+fn native_build_builds_a_path_dependency_of_a_dependency() {
+    let dir = project(
+        "native-deep",
+        ":dependencies [[engine :path \"../engine\"]] :native-from [kernels]",
+    );
+    write(
+        &dir.path.join("engine/project.blsp"),
+        "(project :name \"engine\" :version \"0.1.0\" :dependencies [[kernels :path \"../kernels\"]])\n",
+    );
+    write(
+        &dir.path.join("engine/src/engine.blsp"),
+        "(defmodule engine \"E.\")\n",
+    );
+    let kernels = dir.path.join("kernels");
+    write(
+        &kernels.join("project.blsp"),
+        "(project :name \"kernels\" :version \"0.1.0\" :native-build [\"cp\" \"source.txt\" \"built.txt\"])\n",
+    );
+    write(&kernels.join("source.txt"), "source");
+    write(
+        &kernels.join("src/kernels.blsp"),
+        "(defmodule kernels \"K.\")\n",
+    );
+    let root = dir.path.join("shop");
+
+    // Before a fetch there is no lock, and fetching is the right advice.
+    let (text, ok) = nest(&root, &["native", "build"]);
+    assert!(!ok && text.contains("run `nest fetch` first"), "{text}");
+
+    let (text, ok) = nest(&root, &["fetch"]);
+    assert!(ok, "{text}");
+    let (text, ok) = nest(&root, &["native", "build"]);
+    assert!(ok, "{text}");
+    let built = fs::read_to_string(kernels.join("built.txt")).expect("built.txt");
+    assert_eq!(built, "source");
+}
+
 /// Killed on drop, so a failed assertion leaves no server behind.
 struct Server(Child);
 

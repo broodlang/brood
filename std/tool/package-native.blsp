@@ -5,10 +5,17 @@
 (`:native-from`, ADR-991), each built on this machine from the source `nest fetch` brought, by the
 `:native-build` command of its own manifest.")
 
+(defn- locked-path (root name)
+  ;; where the lock says the `:path` dependency `name` is, or nil: the only record of one that a
+  ;; dependency brought, which the project's own manifest does not name
+  (let (entry (seq/find (package/read-lockfile root) (fn (locked) (= (first locked) (symbol name)))))
+    (when entry (project/plist-get (rest entry) :path))))
+
 (defn- manifest-of (root name)
-  ;; the manifest of dependency `name`: a declared one's, else a dependency's dependency in `_deps`
+  ;; the manifest of dependency `name`: a declared one's, else a dependency's dependency, which
+  ;; is where the lock says or in `_deps`
   (or (project/dep-manifest-path (symbol name) root)
-    (path/join root "_deps" name "project.blsp")))
+    (path/join root (or (locked-path root name) (path/join "_deps" name)) "project.blsp")))
 
 (defn- build-one (root name)
   (let (manifest (manifest-of root name))

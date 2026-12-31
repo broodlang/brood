@@ -27,7 +27,8 @@ empty report and exited 0.
 
 **Why it survived.** `package_native_test.blsp` builds a fetched dependency, for which `_deps/` is the right guess. No test ran either command.
 
-**Fix.** `package-native/build-at` binds the dependencies, dev ones too, from the manifest it reads `:native-from` from. A `--function` that names no
+**Fix.** `package-native/build-at` binds the dependencies, dev ones too, from the manifest it reads `:native-from` from. A `:path` dependency that a
+dependency brings is in no manifest of the project's own, so the same day's second fix takes its place from `project.lock.blsp`. A `--function` that names no
 function is an error, exit 1. Guard: `crates/nest/tests/project_commands.rs`, which also runs `docs`, `dap` and `test --cover-branches`.
 
 ## KI-498 — `nest rename` onto a name in use merged two definitions ✅ fixed 2026-12-31
