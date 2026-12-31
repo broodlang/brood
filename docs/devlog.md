@@ -5872,5 +5872,5 @@ kernel. The GPU painter now paints the frame into a texture and reads that back.
 **2026-12-31: arithmetic on bignums, ratios and decimals is answered without a call.** The VM answered `+`, `<` and their kind itself for ints and
 floats, and called the Brood operator for any other number, which called the kernel function. It calls the kernel function now, for exact numbers (no
 record, so nothing in it runs Brood); what raises still takes the call, so an error reads as before. About 1,060 instructions fewer for each: `<` on two
-bignums 2,750 to 1,540, `+` on two decimals 2,500 to 1,430. Decimals of up to 18 digits also compare and hash by an `i64` and a scale, where each was
+bignums 2,750 to 1,280, `+` on two decimals 2,500 to 1,430. Decimals of up to 18 digits also compare and hash by an `i64` and a scale, where each was
 written out digit by digit: `=` 2,270 to 440, a map lookup by a decimal key 4,590 to 900. Ints and floats are as they were.
