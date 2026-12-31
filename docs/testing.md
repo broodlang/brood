@@ -75,6 +75,9 @@ and `(number? "nope") is false` — not three identical lines. Use `assert=` for
 equality (it shows both the actual expression's value and the expected value) and
 `is` / `refute` for boolean predicates.
 
+An assertion that passes is `true`, so assertions joined by `and` all run, and one in the
+predicate of `every?` runs for each element.
+
 A list and a vector of the same elements are not `=`, and they print alike. When that
 is the whole difference, `assert=` says so on a `note:` line — `same elements, but
 actual is a list and expected is a vector`, or the index path to the inner one that

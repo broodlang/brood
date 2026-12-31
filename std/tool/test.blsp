@@ -546,11 +546,14 @@ real home (`nest test --real-home`, `BROOD_TEST_HOME=keep`) or this is no test r
 ;; A failure record is (loc detail-lines): `loc` is (file line col) or nil, and
 ;; `detail-lines` is a list of "label: value" strings. The reporter turns each
 ;; into a clickable anchor line plus its indented fields (docs/tooling.md).
+;; An assertion that passes answers `true`, not nil: nil ended `(and (is a) (is b))` at its first
+;; one and an `every?` at its first element, and what came after was never checked.
 (defmacro is (expr)
-  "Assert that `expr` is truthy; on failure record the source expression and its actual value."
+  "Assert that `expr` is truthy; on failure record the source expression and its actual value. A passing assertion is `true`, so assertions joined by `and`, or made by an `every?` predicate, all run."
   (let (v (reflect/gensym "v") loc (fail-loc expr))
     `(let (~v ~expr)
-       (when (not ~v)
+       (if ~v
+         true
          (test-fail (quote ~loc)
            (list (str "assert: " (pr-str (quote (is ~expr)))) (str "actual: " (pr-str ~v))))))))
 
@@ -558,7 +561,8 @@ real home (`nest test --real-home`, `BROOD_TEST_HOME=keep`) or this is no test r
   "Assert that `expr` is falsy — the negation of `is`."
   (let (v (reflect/gensym "v") loc (fail-loc expr))
     `(let (~v ~expr)
-       (when ~v
+       (if (not ~v)
+         true
          (test-fail (quote ~loc)
            (list (str "assert: " (pr-str (quote (refute ~expr))))
              (str "actual: " (pr-str ~v) "  (expected falsy)")))))))
@@ -567,7 +571,8 @@ real home (`nest test --real-home`, `BROOD_TEST_HOME=keep`) or this is no test r
   "Assert that `actual` is structurally equal to `expected`; on failure record both values."
   (let (a (reflect/gensym "a") b (reflect/gensym "b") loc (fail-loc actual))
     `(let (~a ~actual ~b ~expected)
-       (when (not (= ~a ~b))
+       (if (= ~a ~b)
+         true
          (test-fail (quote ~loc)
            (append (list (str "assert: " (pr-str (quote (assert= ~actual ~expected))))
                      (str "actual: " (pr-str ~a))
@@ -675,7 +680,8 @@ the test rather than hanging the run.
   ;; Quote the body for the message: the lone form if there's one, else (do …).
   (let (form (if (= (count body) 1) (first body) (cons 'do body))
         loc (fail-loc (if (= (count body) 1) (first body) nil)))
-    `(when (not (try (do ~@body false) (catch e true)))
+    `(if (try (do ~@body false) (catch e true))
+       true
        (test-fail (quote ~loc)
          (list (str "assert: " (pr-str (quote (assert-error ~form)))) "actual: no error was raised")))))
 
@@ -706,7 +712,8 @@ the test rather than hanging the run.
   (let (seed (or (get options :seed) (test-filter-seed) 1)
         result (property/check generator predicate (assoc options :trials n :seed seed))
         raised (get result :error))
-    (when (not (get result :passed))
+    (if (get result :passed)
+      true
       ;; an assertion inside the predicate reports as its own lines, not as the raw failure
       (test-fail loc
         (property/report (if (test-failure? raised)

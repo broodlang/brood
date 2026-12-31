@@ -5887,3 +5887,7 @@ first (`failure?` tells one)" now, in both modes.
 **2026-12-31: fractions compare and hash by their two parts.** `=` on two fractions divided them out and a map lookup wrote the key as text; every
 fraction is in lowest terms, so its numerator and denominator answer both. `=` 920 to 405 instructions, a map lookup by a fraction 2,570 to 930, `<` on
 short ones 1,800 to 1,360 (cross-multiplied in an `i128`). A bignum hashes by its digits without a copy of them: a lookup 1,340 to 870.
+
+**2026-12-31: a passing assertion is `true`.** `is`, `refute`, `assert=`, `assert-error` and `check-property` answered nil, so `(and (is a) (is b))`
+ended at its first and an `every?` predicate at its first element, and the test passed: 49 assertions in 31 places of `tests/` had never run. All of
+them hold. The five answer `true` now, so such a test does what it says.
