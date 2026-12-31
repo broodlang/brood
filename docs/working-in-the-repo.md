@@ -162,7 +162,7 @@ A one-in-N race passes N-1 runs; repetition is the evidence. The tools:
 - Probes worth keeping: a program in `unshare -U` with `ulimit -u N` gets an exact thread budget
   (`crates/cli/tests/thread_exhaustion.rs`); `systemd-run --user --scope -p MemoryMax=…` gives a
   real container cap locally.
-- Tests of the tree-sitter services that need a grammar other than the bundled Ruby and Elixir
+- Tests of the tree-sitter services that need a grammar other than the two bundled ones
   are bedit's (`tests/treesit_grammars_test.blsp`, `tests/grammar_library_test.blsp`): its CI
   installs every grammar it declares. A change to `editor/treesit`, `editor/grammar-install` or
   the kernel's `treesit` builtins runs those two as well.
