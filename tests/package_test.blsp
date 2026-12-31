@@ -690,6 +690,27 @@
           (assert= (nth row 2) "1.0.0")
           (assert= (nth row 3) :sha256)
           (assert= (nth row 4) checksum)))))
+  (test "a release's own :path is written from the project's root, inside its checkout (KI-500)"
+    (let (parent (pkg-fixture-root)
+          source (path/join parent "engine")
+          archive (path/join parent "engine.tar.gz")
+          app-dir (path/join parent "app"))
+      (pkg-write-project source
+        "engine" "engine" "(defn go () 1)" " :dependencies [[wheel :path \"parts/wheel\"]]")
+      (os/run-process "tar" (list "-czf" archive "-C" source "."))
+      (let (bytes (file/slurp-bytes archive)
+            base (mock-registry-start (mock-registry-handler "engine"
+                                        "1.0.0"
+                                        "an engine"
+                                        (hash/sha256-bytes bytes)
+                                        bytes)))
+        (pkg-write-project app-dir "app" "main" "(defn main () 1)" "")
+        (let (entry (package-registry/resolve-release app-dir
+                      (dep-registry 'engine "1.0.0")
+                      nil
+                      base))
+          (assert= (map (get entry :deps) (fn (dep) (get dep :path)))
+            (list "_deps/engine/parts/wheel"))))))
   (test "a release pointing at an external tarball URL is fetched, sha-verified, strip-1 extracted"
     ;; the registry serves ONLY metadata (with :source_url); the bytes live at an external HTTP
     ;; URL (a second path on the same loopback) — proving hive need not hold the tarball
