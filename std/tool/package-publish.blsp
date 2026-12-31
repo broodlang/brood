@@ -269,19 +269,64 @@ registry hosts the bytes. With `:source-url URL`, publish an EXTERNAL release �
 once (to hash its bytes into the checksum and prove it is reachable), then POST metadata only;
 the registry records the URL and every downloader verifies the bytes it fetches from there
 (ADR-211). `:index` overrides the configured `:registry` base URL. Auth: a Bearer token
-($HIVE_TOKEN or the `:registry-token` config). Releases are immutable — a version already
+($HIVE_TOKEN or the `:registry-token` config). Files with changes that are not committed, and
+new ones git does not track, are named, and it asks before it goes on; `:allow-dirty true` goes on
+without asking. Releases are immutable — a version already
 published is refused. Backs `nest publish`.
 
     (package-publish/publish :index \"https://hive.example.org\")   ;~> the release posted; raises when the version is already published"
-  (let (index (plist-get opts :index)
-        source-url (plist-get opts :source-url))
-    (package/package-in-project (fn (root)
-                                  (let (base (package-registry/base-url index)
-                                        token (package-registry/token))
-                                    (require-publishable token)
-                                    (if (and source-url (not (= source-url "")))
-                                      (registry-publish-external base token source-url)
-                                      (registry-publish-hosted root base token)))))))
+  (prepare-release opts)
+  (upload-release opts))
+
+(defn- prepare-release (opts)
+  "Raise unless the project can be published, and the user agrees to what of it git does not
+have. Everything that can stop a release before it is sent is here, so that `--bump` runs it
+before it commits."
+  (package/package-in-project
+    (fn (root)
+      (require-publishable (package-registry/token))
+      ;; an external release sends no file of this tree
+      (when (not (external-source opts))
+        (confirm-uncommitted root (plist-get opts :allow-dirty))))))
+
+(defn- external-source (opts)
+  "The URL an external release is fetched from, or nil for one the registry hosts."
+  (let (source-url (plist-get opts :source-url)) (if (= source-url "") nil source-url)))
+
+(defn- confirm-uncommitted (root allow-dirty)
+  "Name what differs between the release and the last commit, and ask whether to publish anyway;
+with `allow-dirty` name it and go on. The release holds the tracked files as they are on disk,
+so an edit that is not committed goes out, and a new file git was not told of does not."
+  (let (tracked (or (vcs/git-tracked-files root) (list))
+        ;; without git the release is every file on disk, and there is no commit to differ from
+        differing (if (empty? tracked)
+                    (list)
+                    (seq/reject (or (vcs/git-uncommitted root) (list)) registry-excluded?))
+        known (set/set tracked)
+        ;; one deleted from disk is not tracked either, by that list, and is a change
+        left-out? (fn (path)
+                    (and (not (contains? known path)) (file/exists? (path/join root path))))
+        left-out (seq/filter differing left-out?)
+        uncommitted (seq/reject differing left-out?))
+    (when (not (empty? uncommitted))
+      (io/puts (str "package: warning — not committed, and published as on disk: "
+                 (string/join uncommitted ", "))))
+    (when (not (empty? left-out))
+      (io/puts (str "package: warning — not in git, so left out of the release: "
+                 (string/join left-out ", "))))
+    (when (and (not (and (empty? uncommitted) (empty? left-out)))
+            (not allow-dirty)
+            (not (project/confirm? "Publish anyway?")))
+      (error "package: not published — commit the changes first, or publish them as they are with --allow-dirty"))))
+
+(defn- upload-release (opts)
+  (package/package-in-project (fn (root)
+                                (let (base (package-registry/base-url (plist-get opts :index))
+                                      token (package-registry/token)
+                                      source-url (external-source opts))
+                                  (if source-url
+                                    (registry-publish-external base token source-url)
+                                    (registry-publish-hosted root base token))))))
 
 (defn- registry-publish-hosted (root base token)
   (let (archive (registry-build-tarball root)
@@ -402,10 +447,10 @@ Stops with an error — publishing nothing — when the bump cannot be committed
 bump when the project could not be published anyway: a retry would bump it a second time.
 
     (package-publish/release \"patch\")   ;~> the bump committed, then the release published"
-  (package/package-in-project (fn (_) (require-publishable (package-registry/token))))
+  (prepare-release opts)
   (package-release-in (project/require-root "package")
     level
-    (fn () (apply publish opts))))
+    (fn () (upload-release opts))))
 
 (defn- package-release-in (root level publish-thunk)
   (let (version (bump-version root level))

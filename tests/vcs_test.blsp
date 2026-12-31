@@ -93,6 +93,22 @@
         (file/spit (path/join dir "fresh.txt") "f\n")
         (assert= (base-text (path/join dir "sub/b.txt")) "two\n")
         (assert= (base-text (path/join dir "fresh.txt")) nil))))
+  ;; what `nest publish` asks about
+  (test "git-uncommitted: no commit is counted, and a path is relative to the directory asked"
+    (let (dir (git-repository "brood-vcs-git-uncommitted-"))
+      (when dir
+        (assert= (git-uncommitted dir) (list))
+        (file/spit (path/join dir "a.txt") "edited\n")
+        (file/spit (path/join dir "sub/fresh.txt") "f\n")
+        (file/rm (path/join dir "sub/b.txt"))
+        (assert= (git-uncommitted dir) (list "a.txt" "sub/b.txt" "sub/fresh.txt"))
+        (assert= (git-uncommitted (path/join dir "sub")) (list "b.txt" "fresh.txt"))
+        (git dir "add" "-A")
+        (git dir "commit" "-q" "-m" "second")
+        (assert= (git-uncommitted dir) (list))
+        ;; listed as deleted and as new, and one file
+        (git dir "rm" "-q" "--cached" "a.txt")
+        (assert= (git-uncommitted dir) (list "a.txt")))))
   (test "changed: the edits and the new files"
     (let (dir (git-repository "brood-vcs-git-changed-"))
       (when dir

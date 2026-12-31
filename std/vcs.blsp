@@ -111,6 +111,22 @@ which is not the file this work touches now, so it is skipped."
                     {:paths (conj (:paths state) (string/substring entry 3 (count entry)))
                      :skip? (contains? #{"R" "C"} (string/substring entry 0 1))}))))))
 
+(defn git-uncommitted (root:string -> (or (list string) nil))
+  "The files at or under the directory `root` that differ from the last commit, relative to it and
+sorted: changed or deleted in the index or the work tree, and the untracked ones that are not
+ignored. Unlike [[git-changed]], no commit is counted, pushed or not. nil when git cannot answer.
+
+    (vcs/git-uncommitted \"/\")   ;=> nil"
+  (let (working (git ["status" "--porcelain" "-z" "--untracked-files=all" "--" "."] root)
+        ;; `status` names a path from the top of the checkout, wherever it is asked
+        prefix (git ["rev-parse" "--show-prefix"] root))
+    (if (or (nil? working) (nil? prefix))
+      nil
+      (let (depth (count (string/trim prefix)))
+        ;; (one untracked again but still on disk is listed as deleted and as new)
+        (sort (seq/distinct (map (status-paths working)
+                              (fn (path) (string/substring path depth (count path))))))))))
+
 (defn git-changed (root:string -> (or (list string) nil))
   "The files this work touches in the git checkout at `root`: the commits not yet upstream
 (since the branch left it — `upstream...HEAD`, so commits that landed upstream meanwhile are

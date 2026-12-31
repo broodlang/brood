@@ -218,8 +218,8 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
              :positional ["name" "dep"]
              :arity 1
              :run (fn (options) (run-remove options))}
-   "publish" {:about "Publish this project's release to the hosted package registry (a source tarball + sha256, Bearer-authenticated; releases are immutable). `--source-url` publishes an EXTERNAL release — metadata only, the URL fetched once for its checksum. `--bump LEVEL` bumps the project's own :version (patch/minor/major), commits, then publishes."
-              :flags {"--source-url" "URL" "--bump" "LEVEL"}
+   "publish" {:about "Publish this project's release to the hosted package registry (a source tarball + sha256, Bearer-authenticated; releases are immutable). `--source-url` publishes an EXTERNAL release — metadata only, the URL fetched once for its checksum. `--bump LEVEL` bumps the project's own :version (patch/minor/major), commits, then publishes. Changes that are not committed are named and asked about first; `--allow-dirty` publishes them without asking."
+              :flags {"--source-url" "URL" "--bump" "LEVEL" "--allow-dirty" :bool}
               :positional ["index" nil]
               :arity [0 1]
               :run (fn (options) (run-publish options))}
@@ -1268,7 +1268,8 @@ supplies `:registry`, which a `:version` dependency resolves against."
     (fn ()
       (let (flags (get options :flags)
             opts (append (plist-when :index (first (get options :positionals)))
-                   (plist-when :source-url (get flags "--source-url"))))
+                   (plist-when :source-url (get flags "--source-url"))
+                   (plist-when :allow-dirty (get flags "--allow-dirty"))))
         (if (get flags "--bump")
           (apply package-publish/release (get flags "--bump") opts)
           (apply package-publish/publish opts))))))

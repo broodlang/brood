@@ -620,6 +620,17 @@ strings.
     (= dir (path/dirname dir)) nil
     else (find-root (path/dirname dir))))
 
+(defn confirm? (question)
+  "Ask `question` at the terminal; whether the answer was `y` or `yes`. Enter is a no, and so is the
+end of the input, which is what a script or a CI job gives.
+
+    (project/confirm? \"Publish anyway?\")   ;~> true after `y`, printing `Publish anyway? [y/N] ` first"
+  (io/write (str question " [y/N] "))
+  (let (answer (io/read-line))
+    ;; the newline the reader's enter would have made
+    (when (nil? answer) (io/puts ""))
+    (includes? ["y" "yes"] (string/lower (string/trim (or answer ""))))))
+
 (defn require-root (who &optional from)
   "The project root `find-root` finds walking up from `from` (default the cwd), or raise
 `<who>: not in a Brood project …` — the guard every project command opens with.

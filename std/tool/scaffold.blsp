@@ -687,15 +687,6 @@ only one, else the one called \"default\"."
       (try (do (reflect/read-all content) (format/source content)) (catch _ content)))
     content))
 
-(defn- overwrite? (path)
-  "Ask whether the file at `path` may be overwritten. Only `y` or `yes` is a yes: enter is a no,
-and so is the end of the input, which is what a script or a CI job gives."
-  (io/write (str path " already exists, overwrite? [y/N] "))
-  (let (answer (io/read-line))
-    ;; the newline the reader's enter would have made
-    (when (nil? answer) (io/puts ""))
-    (includes? ["y" "yes"] (string/lower (string/trim (or answer ""))))))
-
 (defn- write-new-file (path content)
   "Write one scaffolded file, asking first when another is there: `[path status]`, the status
 `:created`, `:unchanged` (it holds this already), `:overwritten` or `:kept`."
@@ -705,7 +696,7 @@ and so is the end of the input, which is what a script or a CI job gives."
                  ;; a file that is no text is not this one
                  (= text (check-allow :discarded-catch (try (file/slurp path) (catch _ nil))))
                    :unchanged
-                 (overwrite? path) :overwritten
+                 (project/confirm? (str path " already exists, overwrite?")) :overwritten
                  else :kept))
     (when (includes? [:created :overwritten] status)
       (file/mkdir (path/dirname path))

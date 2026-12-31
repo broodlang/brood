@@ -5940,3 +5940,5 @@ It overwrote them all before, and said so afterwards.
 
 **2026-12-31: `nest publish --bump` checks first and commits only its own change (KI-503).** An unknown level is refused, where it was taken for a patch; a missing
 token is found before the bump is committed; and what else is staged stays out of the release commit.
+
+**2026-12-31: `nest publish` names what is not committed or not in git, and asks before it goes on (ADR-1039).** `--allow-dirty` skips the question, not the warning.
