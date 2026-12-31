@@ -78,39 +78,51 @@ fn discarded_catch_check_allow_suppresses_only_its_category() {
     );
 }
 
+/// A failure nothing guards is reported wherever it flows (ADR-316), once, with `--strict` and
+/// without; a guarded one is not.
 #[test]
-fn zz_probe_failure() {
+fn an_unguarded_failure_is_reported_wherever_it_flows() {
+    let declared = "(defmodule t)\n(sig p (string -> (or string failure)))\n(defn p (s) s)\n";
+    let number = "(defmodule t)\n(sig p (string -> (or number failure)))\n(defn p (s) 1)\n";
     let cases = [
         (
-            "arg into a native",
-            "(defmodule t)\n(sig p (string -> (or string failure)))\n(defn p (s) s)\n(defn q (s) (%string-length (p s)))",
+            format!("{declared}(defn q (s) (%string-length (p s)))"),
+            Some("%string-length: argument 1 expects string, got string | failure"),
         ),
         (
-            "arg into a local defn",
-            "(defmodule t)\n(sig p (string -> (or string failure)))\n(defn p (s) s)\n(sig r (string -> int))\n(defn r (s) 1)\n(defn q (s) (r (p s)))",
+            format!("{declared}(sig r (string -> int))\n(defn r (s) 1)\n(defn q (s) (r (p s)))"),
+            Some("t/r: argument 1 expects string, got string | failure"),
         ),
         (
-            "declared return",
-            "(defmodule t)\n(sig p (string -> (or string failure)))\n(defn p (s) s)\n(sig q (string -> string))\n(defn q (s) (p s))",
+            format!("{declared}(sig q (string -> string))\n(defn q (s) (p s))"),
+            Some("t/q: declared return type string but the body yields string | failure"),
         ),
         (
-            "arithmetic",
-            "(defmodule t)\n(sig p (string -> (or number failure)))\n(defn p (s) 1)\n(defn q (s) (* 2 (p s)))",
+            format!("{number}(defn q (s) (* 2 (p s)))"),
+            Some("*: argument 2 expects number, got number | failure"),
         ),
         (
-            "guarded — must stay silent",
-            "(defmodule t)\n(sig p (string -> (or string failure)))\n(defn p (s) s)\n(defn q (s) (let (v (p s)) (if (failure? v) 0 (%string-length v))))",
+            format!(
+                "{declared}(defn q (s) (let (v (p s)) (if (failure? v) 0 (%string-length v))))"
+            ),
+            None,
         ),
     ];
-    for (name, src) in cases {
-        eprintln!(
-            "PROBE [{name}] plain   = {:?}",
-            file_warnings_mode(src, false)
-        );
-        eprintln!(
-            "PROBE [{name}] strict  = {:?}",
-            file_warnings_mode(src, true)
-        );
+    for (source, expected) in cases {
+        for strict in [false, true] {
+            let warnings = file_warnings_mode(&source, strict);
+            assert_eq!(
+                warnings.len(),
+                usize::from(expected.is_some()),
+                "strict {strict}: {source}\n{warnings:?}"
+            );
+            if let Some(expected) = expected {
+                assert!(
+                    warnings[0].starts_with(expected),
+                    "strict {strict}: {source}\n{warnings:?}"
+                );
+            }
+        }
     }
 }
 

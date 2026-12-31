@@ -16,16 +16,10 @@
 //! is seen (proof the arm ran native and the flag path fired); phase 2 asserts the count
 //! then stays (near-)flat — the latch put the arm back on the VM, so later parks capture.
 //!
-//! **Currently vacuous by default (2026-08-30), and each test says so on stderr.** On
-//! today's tree the receive-hosting shapes these tests build do not lower: the
-//! spill-reserve rule gives a single-non-tail-call arm no slots (measured as load-bearing
-//! — see `jit_spill_reserve`), and a `def`-named closure is gate-bailed like any named
-//! defn. The latch itself was validated when the §7.1 step 2 experiment admitted these
-//! shapes (dirty park → `suspend-latched` → later parks captured; `live_migration`'s
-//! 12-way harness 28/36 liveness failures without it, 0/36 with) and stays as protection
-//! for any future admission — partial lowering, or a wider subset. If phase 1 fires again
-//! under a future tree, these tests arm themselves and the phase-2 assertions bite; the
-//! `42` round-trip assertions check parked-receive correctness either way.
+//! `host` calls `inner` through a computed head, `((get parts :inner))`: a named callee that
+//! receives gets its caller refused before the lowering (`arm_hosts_receive`), and until
+//! 2026-12-31 these tests used one, lowered nothing and passed. A run that sees no dirty block
+//! fails now, unless native code is off.
 
 use brood::eval::compile::{Tier, tier_ceiling};
 use brood::{Interp, process};
@@ -38,6 +32,10 @@ use brood::{Interp, process};
 /// the tree-walker is the whole 120 s nextest budget. Asks the runtime (`tier_ceiling`)
 /// rather than the environment.
 fn ceiling_below_native() -> bool {
+    if !cfg!(feature = "jit") {
+        eprintln!("jit_suspend_latch: built without native code; vacuous");
+        return true;
+    }
     if tier_ceiling() < Tier::Native {
         eprintln!(
             "jit_suspend_latch: tier ceiling is {:?} — nothing can lower; vacuous",
@@ -56,14 +54,14 @@ fn an_arm_hosting_a_parked_receive_latches_and_later_parks_capture() {
     let mut interp = Interp::new();
     let setup = r#"
         (def root (self))
-        ;; `inner` receives (its own chunk is fenced off the JIT); `host` is a CLOSURE
-        ;; called directly — closures are exempt from the profitability gate and its
-        ;; receive is one call down (past the `%receive` fence), so it tiers native.
+        ;; `inner` receives (its own chunk is fenced off the JIT); `host` reaches it through a
+        ;; computed head, which no refusal can follow, so it tiers native.
         ;; NOT a `reduce`/HOF shape: a Rust builtin HOF nests a `vm_apply` driver under
         ;; which a receive can never capture (it dirty-blocks with NO gateway, token 0),
         ;; so that shape would keep the count climbing with the latch working perfectly.
         (defn inner () (receive (v v)))
-        (def host (fn (x) (+ x (inner))))
+        (def parts {:inner inner})
+        (defn host (x) (+ x ((get parts :inner))))
         (defn hot (i acc) (if (= i 0) acc (hot (- i 1) (+ acc (host 0)))))
         (defn feed (k) (when (> k 0) (do (send (self) 1) (feed (- k 1)))))
         ;; One round: a worker parks inside host's receive (the sleep gives it time to
@@ -95,14 +93,10 @@ fn an_arm_hosting_a_parked_receive_latches_and_later_parks_capture() {
             .eval_str("(do (feed 50000) (hot 50000 0))")
             .expect("re-heat errored");
     }
-    if !saw_dirty {
-        // The step never went native (no-JIT build, BROOD_TIER<2, or the
-        // machine never tiered it): every park captured, which is the healthy baseline —
-        // there is nothing to latch. The latch behaviour is covered by the default-config
-        // suite run.
-        eprintln!("jit_suspend_latch: no dirty block observed — nothing tiered; vacuous");
-        return;
-    }
+    assert!(
+        saw_dirty,
+        "no park blocked under `host`, so it never ran native and this proves nothing"
+    );
     // Settling: a park under a native→native chain latches ONE arm per occurrence — the
     // innermost-alive gateway's — and converges over successive parks (the spawn thunk
     // and `host` each take a round). Drive the convergence out of the asserted window so
@@ -127,18 +121,15 @@ fn an_arm_hosting_a_parked_receive_latches_and_later_parks_capture() {
     );
 }
 
-/// The long-lived-process variant — the gen-server shape the latch exists for. A fresh
-/// process (the test above) respects a latch because its first dispatch re-reads
-/// `jit_code` and sees `BAILED`; a LONG-LIVED process that already holds a populated
-/// [`FastLink`] to the arm keeps entering the latched native through the mirror's hit
-/// path (and the raw load in JIT'd callers), which never consults `jit_code` — so without
-/// `vm_fast_link_clear_site` in the fast-link gateway's latch path, every later park in
-/// that process dirty-blocks forever. Latent on today's tree for the same reason the
-/// module doc gives (the shapes here no longer lower, so this runs vacuously and says so);
-/// under the §7.1 step 2 window, the un-shed fast link measured 12 of 12 post-latch parks
-/// still dirty.
+/// The same in ONE long-lived process, the gen-server shape the latch exists for. A fresh
+/// process reads `jit_code` at its first dispatch and sees `BAILED`; this one has called the
+/// arm natively many times before the first park.
+///
+/// It does not cover `vm_fast_link_clear_site` in the latch path: without that line it passes
+/// (2026-12-31). Only a native caller holds a link, and one that encloses a blocked `receive`
+/// is latched as well (`blame_enclosing_gateway`), its links with it.
 #[test]
-fn a_long_lived_process_sheds_its_stale_fast_link_after_the_latch() {
+fn a_long_lived_process_stops_blocking_after_the_latch() {
     if ceiling_below_native() {
         return;
     }
@@ -146,11 +137,11 @@ fn a_long_lived_process_sheds_its_stale_fast_link_after_the_latch() {
     let setup = r#"
         (def root (self))
         (defn inner () (receive (v v)))
-        (def host (fn (x) (+ x (inner))))
+        (def parts {:inner inner})
+        (defn host (x) (+ x ((get parts :inner))))
         (defn hot (i acc) (if (= i 0) acc (hot (- i 1) (+ acc (host 0)))))
         (defn feed (k) (when (> k 0) (do (send (self) 1) (feed (- k 1)))))
-        ;; ONE worker serves every round, so its fast link at the [:go] call site
-        ;; survives between rounds — the state the latch must shed.
+        ;; ONE worker serves every round.
         (defn wloop ()
           (receive
             ([:heat k] (do (feed k) (hot k 0) (send root [:heated]) (wloop)))
@@ -190,18 +181,16 @@ fn a_long_lived_process_sheds_its_stale_fast_link_after_the_latch() {
             .eval_str("(receive ([:heated] :ok) (after 60000 :timeout))")
             .expect("re-heat wait errored");
     }
-    if !saw_dirty {
-        eprintln!("jit_suspend_latch: no dirty block observed — nothing tiered; vacuous");
-        interp.eval_str("(send w [:stop])").ok();
-        return;
-    }
+    assert!(
+        saw_dirty,
+        "no park blocked under `host`, so it never ran native and this proves nothing"
+    );
     // Settling: the latch converges one arm per park; give the chain a few rounds.
     for _ in 0..6 {
         let v = interp.eval_str("(round)").expect("settling round errored");
         assert_eq!(interp.print(v), "42", "the parked worker resumed wrongly");
     }
-    // Phase 2: the SAME worker's later parks must capture — the latch stored BAILED and
-    // the gateway shed the site's fast link, so nothing re-enters the latched native.
+    // Phase 2: the SAME worker's later parks must capture: nothing re-enters the latched native.
     let before = process::dirty_receive_block_count();
     for _ in 0..12 {
         let v = interp.eval_str("(round)").expect("round errored");
@@ -211,7 +200,7 @@ fn a_long_lived_process_sheds_its_stale_fast_link_after_the_latch() {
     interp.eval_str("(send w [:stop])").ok();
     assert!(
         extra <= 3,
-        "the stale fast link is not being shed: {extra} of 12 post-latch parks in the \
-         same long-lived process still dirty-blocked its worker"
+        "{extra} dirty blocks in 12 post-latch parks of one long-lived process: it still \
+         runs the latched arm natively"
     );
 }

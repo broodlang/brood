@@ -5874,3 +5874,8 @@ floats, and called the Brood operator for any other number, which called the ker
 record, so nothing in it runs Brood); what raises still takes the call, so an error reads as before. About 1,060 instructions fewer for each: `<` on two
 bignums 2,750 to 1,280, `+` on two decimals 2,500 to 1,430. Decimals of up to 18 digits also compare and hash by an `i64` and a scale, where each was
 written out digit by digit: `=` 2,270 to 440, a map lookup by a decimal key 4,590 to 900. Ints and floats are as they were.
+
+**2026-12-31: three tests that could not fail.** Both tests of `jit_suspend_latch.rs` had lowered nothing since their shapes were refused up front, said
+"vacuous" and passed; `host` reaches its `receive` through a computed head now, and a run that sees no blocked worker fails. The checker's
+`zz_probe_failure` printed what an unguarded failure draws and asserted nothing; it asserts it now. No other kernel or tool test says of itself that it
+proves nothing.
