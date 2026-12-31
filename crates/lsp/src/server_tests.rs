@@ -16,11 +16,15 @@ fn note<P: serde::Serialize>(method: &str, params: P) -> Message {
 }
 
 fn did_open(text: &str) -> Message {
+    did_open_at(uri(), text)
+}
+
+fn did_open_at(uri: Uri, text: &str) -> Message {
     note(
         DidOpenTextDocument::METHOD,
         DidOpenTextDocumentParams {
             text_document: TextDocumentItem {
-                uri: uri(),
+                uri,
                 language_id: "brood".into(),
                 version: 1,
                 text: text.into(),
@@ -368,6 +372,118 @@ fn serves_tier1_requests_end_to_end() {
     let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
     assert!(labels.contains(&"x"), "local x missing: {labels:?}");
     assert!(labels.contains(&"map"), "global map missing: {labels:?}");
+
+    shutdown(&client);
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_name_is_highlighted_offered_for_rename_and_found_by_symbol_search() {
+    let (server, client) = Connection::memory();
+    let handle = thread::spawn(move || {
+        main_loop(
+            &server,
+            ClientCaps {
+                snippet: true,
+                document_changes: false,
+            },
+        )
+    });
+    client
+        .sender
+        .send(did_open("(defn twice (x) (+ x x))\n(twice 4)"))
+        .unwrap();
+    let range = |line, start, end| {
+        lsp_types::Range::new(
+            lsp_types::Position::new(line, start),
+            lsp_types::Position::new(line, end),
+        )
+    };
+
+    // documentHighlight on the call → the definition's name and the call, nothing else.
+    let r = request(
+        &client,
+        2,
+        DocumentHighlightRequest::METHOD,
+        position_params(1, 2),
+    );
+    let highlights: Vec<lsp_types::DocumentHighlight> =
+        serde_json::from_value(r.response_result.unwrap()).unwrap();
+    let mut ranges: Vec<_> = highlights.iter().map(|h| h.range).collect();
+    ranges.sort_by_key(|r| (r.start.line, r.start.character));
+    assert_eq!(ranges, [range(0, 6, 11), range(1, 1, 6)]);
+
+    // prepareRename on the call → the whole name the cursor is in; on a number → nothing.
+    let r = request(
+        &client,
+        3,
+        PrepareRenameRequest::METHOD,
+        position_params(1, 2),
+    );
+    let offered: Option<PrepareRenameResponse> =
+        serde_json::from_value(r.response_result.unwrap()).unwrap();
+    assert_eq!(offered, Some(PrepareRenameResponse::Range(range(1, 1, 6))));
+    let r = request(
+        &client,
+        4,
+        PrepareRenameRequest::METHOD,
+        position_params(1, 7),
+    );
+    let offered: Option<PrepareRenameResponse> =
+        serde_json::from_value(r.response_result.unwrap()).unwrap();
+    assert_eq!(offered, None);
+
+    // workspace/symbol → a definition in a file with no `defmodule` is placed by the file's name.
+    let r = request(
+        &client,
+        5,
+        WorkspaceSymbolRequest::METHOD,
+        serde_json::json!({ "query": "twice" }),
+    );
+    let symbols: Vec<lsp_types::WorkspaceSymbol> =
+        serde_json::from_value(r.response_result.unwrap()).unwrap();
+    let ours: Vec<_> = symbols.iter().filter(|s| s.name == "twice").collect();
+    assert_eq!(ours.len(), 1, "{symbols:?}");
+    assert_eq!(ours[0].container_name.as_deref(), Some("t.blsp"));
+
+    shutdown(&client);
+    handle.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_manifest_gets_syntax_errors_and_no_type_warnings() {
+    let (server, client) = Connection::memory();
+    let handle = thread::spawn(move || {
+        main_loop(
+            &server,
+            ClientCaps {
+                snippet: true,
+                document_changes: false,
+            },
+        )
+    });
+    let manifest = |dir: &str| -> Uri { format!("file:///{dir}/project.blsp").parse().unwrap() };
+    // An entry still being typed. The checker takes whole keyword/value pairs for data by
+    // itself; without the value this reads as a call to an unbound `project`.
+    let text = "(project\n  :name \"demo\"\n  :main)";
+
+    // The same text elsewhere does warn, so silence for the manifest is not the checker's.
+    client.sender.send(did_open(text)).unwrap();
+    assert!(!next_diagnostics(&client).is_empty());
+
+    client
+        .sender
+        .send(did_open_at(manifest("whole"), text))
+        .unwrap();
+    assert_eq!(next_diagnostics(&client), Vec::<String>::new());
+
+    client
+        .sender
+        .send(did_open_at(manifest("cut"), "(project\n  :name \"demo\""))
+        .unwrap();
+    let diags = next_diagnostics(&client);
+    assert_eq!(diags.len(), 1, "{diags:?}");
+    assert!(diags[0].contains("unclosed delimiter"), "{diags:?}");
 
     shutdown(&client);
     handle.join().unwrap().unwrap();
