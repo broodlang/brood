@@ -95,6 +95,8 @@ struct Shown {
 pub(super) struct Kernels {
     running: Vec<Running>,
     showing: Vec<Showing>,
+    /// what the last kernel run, which failed, shows in its frame's place (`Host::stands`)
+    stands: Option<wgpu::Texture>,
 }
 
 impl Kernels {
@@ -161,6 +163,7 @@ impl GpuWindow {
             .collect::<Result<Vec<_>, _>>()?;
         let running = &mut self.kernels.running[at];
         let frame = running.frame(run, &pictures);
+        self.kernels.stands = running.host.stands();
         if running.host.made_pipelines() {
             // (marks the window's cache as having something new to write)
             super::pipeline_cache::of(&self.device);
@@ -197,12 +200,24 @@ impl GpuWindow {
             let mut showing = std::mem::take(&mut self.kernels.showing[index]);
             let (texture, failed) = match shown {
                 Ok(texture) => (texture, None),
-                Err(why) => (None, Some(why)),
+                // (a library that heard of the failure may have shown its last good picture)
+                Err(why) => (
+                    self.kernels
+                        .stands
+                        .take()
+                        .filter(|it| not_shown(it).is_none()),
+                    Some(why),
+                ),
             };
             if let Some(why) = &failed
                 && showing.failed != failed
             {
-                eprintln!("brood gui: {why}; it draws nothing (ADR-987)");
+                let instead = if texture.is_some() {
+                    "its last picture stands"
+                } else {
+                    "it draws nothing"
+                };
+                eprintln!("brood gui: {why}; {instead} (ADR-987)");
             }
             showing.failed = failed;
             showing.picture = texture.map(|texture| match showing.picture.take() {
