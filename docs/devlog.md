@@ -5918,3 +5918,6 @@ them as clean-up and never looked. `task/cancel`, `log/stop-logger`, `log/set-le
 local of the new name captured the call. Both are refused now, as `nest move` and `rename-module` already did, and so is text that is not a name. Found
 by asking which `nest` commands no test runs to a success: `rename`, `rename-module`, `docs`, `profile`, `dap`, `native build` and `test --cover-branches`.
 The two renames are held by `rename_command.rs`; the others were tried by hand (`docs`, `test --cover-branches`: right) and still want a test.
+
+**2026-12-31: `nest native build` finds a `:path` dependency, and `nest profile --function` refuses a name that is not there (KI-499).** The five commands
+no test ran (`docs`, `profile`, `dap`, `native build`, `test --cover-branches`) are run by one now, `project_commands.rs`, and two of them were wrong.

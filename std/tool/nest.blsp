@@ -1431,7 +1431,13 @@ so a matching local setup needs no flag."
                                 entry (symbol (if (or (nil? module) (includes? name "/"))
                                                 name
                                                 (str module "/" name))))
-                            (let (main (reflect/bound-value entry)) (when (fn? main) (main))))
+                            (let (main (reflect/bound-value entry))
+                              (cond
+                                (fn? main) (main)
+                                ;; a file with no `main` has run by being loaded; a name that was
+                                ;; asked for and is no function has not
+                                (get flags "--function")
+                                  (error "nest profile: no function " entry " in " file))))
                           :ok)
                         (catch e (failure (error-message e))))
               profile (profile/stop session))

@@ -16,6 +16,20 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-499 — `nest native build` could not find a `:path` dependency ✅ fixed 2026-12-31
+
+**Symptom.** With `:dependencies [[dep :path "../dep"]] :native-from [dep]`, `nest native build` said "dep is not here (no …/_deps/dep/project.blsp) — run
+`nest fetch` first". A `:path` dependency is never in `_deps/`, so fetching changed nothing. Beside it, `nest profile FILE --function absent` printed an
+empty report and exited 0.
+
+**Cause.** `project/dep-manifest-path` looks in `project/*dependencies*`, which only applying the manifest fills, and `nest native` applies none.
+`nest profile` called the entry when it was a function and said nothing when it was not, which is right for a file with no `main` only.
+
+**Why it survived.** `package_native_test.blsp` builds a fetched dependency, for which `_deps/` is the right guess. No test ran either command.
+
+**Fix.** `package-native/build-at` binds the dependencies, dev ones too, from the manifest it reads `:native-from` from. A `--function` that names no
+function is an error, exit 1. Guard: `crates/nest/tests/project_commands.rs`, which also runs `docs`, `dap` and `test --cover-branches`.
+
 ## KI-498 — `nest rename` onto a name in use merged two definitions ✅ fixed 2026-12-31
 
 **Symptom.** With `total` and `add` both in `pricing`, `nest rename pricing/total pricing/add` said "3 file(s) changed", exit 0, and left two `add`s, the

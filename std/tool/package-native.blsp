@@ -28,9 +28,8 @@
   "`build` for the project at `root`.
 
     (package-native/build-at \"/path/to/proj\" [\"b3d\"])   ;~> nil, built in /path/to/proj/_deps/b3d"
-  (let (allowed (project/parse-native-from (project/plist-get (project/manifest-options (file/slurp (path/join root
-                                                                                                      "project.blsp")))
-                                             :native-from))
+  (let (options (project/manifest-options (file/slurp (path/join root "project.blsp")))
+        allowed (project/parse-native-from (project/plist-get options :native-from))
         refused (seq/reject names (fn (name) (includes? allowed name))))
     (when (not (empty? refused))
       (error (string/join refused ", ")
@@ -39,8 +38,13 @@
         "]"))
     (when (empty? allowed)
       (io/puts "This project lets no dependency run native code (no :native-from in project.blsp)."))
-    (doseq (name (if (empty? names) allowed names))
-      (build-one root name))))
+    ;; where a `:path` dependency sits is in the manifest, and `nest native` applies none
+    (binding (project/*dependencies* (append (project/parse-deps (project/plist-get options
+                                                                   :dependencies))
+                                       (project/parse-deps (project/plist-get options
+                                                             :dev-dependencies))))
+      (doseq (name (if (empty? names) allowed names))
+        (build-one root name)))))
 
 (defn build (names)
   "Build the native code of the dependencies `names`, every one the project's `:native-from` names
