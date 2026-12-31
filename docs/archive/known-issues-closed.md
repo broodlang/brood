@@ -16,6 +16,20 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-497 — a killed remote telemetry subscriber stayed subscribed ✅ fixed 2026-12-31
+
+**Symptom.** None reported. Two nodes, one with `telemetry/serve`, one with `telemetry/subscribe-remote`; `kill -9` the second: the first's
+`*handlers*` still holds the forwarder with no peer left, and every later emit of that event runs it. The docstring said killing the subscriber
+unsubscribes.
+
+**Cause.** `telemetry-serve-loop` detached a forwarder on `[:unsubscribe ref]` and `:stop` alone, and only a subscriber that is asked to stop sends the first.
+
+**Why it survived.** The tests stopped what they had started as clean-up and never looked whether it had stopped. A sweep that made each public
+function of `std/` answer nil found eight such stops held by nothing (`task/cancel`, `log/stop-logger`, `reconnect/unwatch`, five of telemetry's).
+
+**Fix.** The agent monitors each subscriber and detaches on its `[:down …]`, which a lost node sends as well. Guards: "a remote subscription ends with
+either side" and "stopping ends the process" in `telemetry_metrics_test.blsp`, and the like for the others.
+
 ## KI-496 — native code that hosts a wait was taken off too late ✅ fixed 2026-12-30
 
 **Symptom.** `closure_copy_stays_compiled.rs`, `a_closure_inside_a_spawned_capture_stays_compiled`: "18 processes ran at once on 12 workers", once in a

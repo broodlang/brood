@@ -5908,3 +5908,8 @@ CI installs every grammar it declares. All 44 pass. Three tests skipped beside t
 
 **2026-12-31: `sdf` is gone (ADR-1037).** The native signed-distance evaluator (3,100 lines, b2d's shapes a second time) had b2d as its only caller,
 and b2d is no longer developed. A breaking removal: `sdf/*` and `%sdf-*`. The source is in the history at `7b871ad1e`, with a copy in b2d's `native/sdf`.
+
+**2026-12-31: a remote telemetry subscriber that is killed is unsubscribed (KI-497).** `telemetry/serve` watches its subscribers now; before, one that
+went without a word left its forwarder attached for good. Found by making each of 1,502 public library functions answer nil and running the tests that
+name it: about 1,270 are caught, and most of the rest are held by a doc example or a Rust test. The functions that STOP something were the gap: tests called
+them as clean-up and never looked. `task/cancel`, `log/stop-logger`, `log/set-level`, `reconnect/unwatch` and telemetry's stops are now held.

@@ -53,6 +53,17 @@
       ;; nothing should arrive; a short selective wait falls through to :clear
       (assert= (receive ([:task-done _t _v] :got) ([:task-timeout _t] :got) (after 60 :clear))
         :clear)))
+  (test "cancel ends the worker and the task, not only the reply"
+    (let (me (self)
+          handle (task (fn () (send me [:worker (self)]) (receive (:never x))))
+          worker (receive ([:worker pid] pid) (after test/*wait-ms* (error "the worker never ran")))
+          watching-worker (monitor worker)
+          watching-task (monitor handle))
+      (cancel handle)
+      (assert= (receive ([:down ^watching-worker _ reason] reason) (after test/*wait-ms* :alive))
+        :killed)
+      (assert= (receive ([:down ^watching-task _ reason] reason) (after test/*wait-ms* :alive))
+        :normal)))
   (test "cancel on an already-finished task is a harmless no-op"
     (let (h (task (fn () 1)))
       (assert= (receive ([:task-done _t v] v)) 1)

@@ -482,17 +482,26 @@ folding the kernel snapshot builtins behind the same attach seam as `watch-runti
 
 (defn- telemetry-serve-loop (subs)
   "The target-side agent loop: on `[:subscribe event subscriber ref]` attach a forwarder
-that ships each emit of `event` to `subscriber`, tagged with `ref`; on `[:unsubscribe ref]`
-detach it. `subs` tracks the attached ids so a `:stop` cleans them all up."
+that ships each emit of `event` to `subscriber`, tagged with `ref`; on `[:unsubscribe ref]`,
+or when the subscriber or its node is gone, detach it. `subs` maps each attached id to the
+monitor on its subscriber, so a `:stop` cleans them all up."
   (receive
     ([:subscribe event subscriber ref]
       (let (id [:remote ref])
         (attach id event (fn (e m md) (send subscriber [:remote-telemetry ref e m md])))
         (send subscriber [:subscribed ref])
-        (telemetry-serve-loop (cons id subs))))
-    ([:unsubscribe ref] (detach [:remote ref])
-      (telemetry-serve-loop (seq/filter subs (fn (id) (not (= id [:remote ref]))))))
-    (:stop (do (doseq (id subs) (detach id)) nil))
+        (telemetry-serve-loop (assoc subs id (monitor subscriber)))))
+    ([:unsubscribe ref]
+      (let (id [:remote ref]
+            watching (get subs id))
+        (detach id)
+        (when watching (demonitor watching))
+        (telemetry-serve-loop (dissoc subs id))))
+    ([:down gone _ _]
+      (let (ended (seq/filter (keys subs) (fn (id) (= (get subs id) gone))))
+        (doseq (id ended) (detach id))
+        (telemetry-serve-loop (reduce ended subs dissoc))))
+    (:stop (do (doseq (id (keys subs)) (detach id)) nil))
     (_ (telemetry-serve-loop subs))))
 
 (defn serve ()
@@ -500,12 +509,13 @@ detach it. `subs` tracks the attached ids so a `:stop` cleans them all up."
 register it `:telemetry-remote`, so a remote `subscribe-remote` can stream a chosen event's
 emits over the node link. Requires `(node/start name addr cookie)` first — opt-in, like
 `observe-serve` (a program isn't observable unless it opens itself up). Returns the agent
-pid; `stop-serve` (or killing it) tears down every remote subscription.
+pid; `stop-serve` tears down every remote subscription, and one whose subscriber is gone
+(it was killed, or its node left) goes by itself.
 
     (telemetry/serve)   ;~> the `:telemetry-remote` agent's pid"
   (if (= (node/name) :nonode)
     (error "telemetry/serve: call (node/start name addr cookie) first")
-    (let (agent (spawn (telemetry-serve-loop nil)))
+    (let (agent (spawn (telemetry-serve-loop {})))
       (proc/register :telemetry-remote agent)
       agent)))
 

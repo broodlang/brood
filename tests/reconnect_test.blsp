@@ -1,0 +1,20 @@
+;; std/net/reconnect.blsp — the watcher's own life, on one runtime. Losing and regaining a
+;; link needs two, and is in crates/cli/tests/distribution.rs.
+(defmodule reconnect-test
+  (:use test)
+  (:use reconnect))
+
+(describe "reconnect: a watcher"
+  :isolated (test "is one process per spec, and unwatch ends it"
+    ;; nothing listens there, so it stays between attempts, where a stop has to reach it
+    (let (spec "nobody@127.0.0.1:1"
+          watcher (watch spec)
+          watching (monitor watcher))
+      (is (proc/alive? watcher))
+      (assert= (watch spec) watcher)
+      (assert= (subscribe spec) (self))
+      (assert= (unwatch spec) nil)
+      (is (receive ([:down ^watching _ _] true) (after test/*wait-ms* false)))))
+  (test "is asked for by name when there is none"
+    (assert-error (subscribe "never-watched@127.0.0.1:1"))
+    (assert= (unwatch "never-watched@127.0.0.1:1") nil)))

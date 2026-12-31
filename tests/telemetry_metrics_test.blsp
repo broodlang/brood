@@ -387,7 +387,7 @@
     (start)
     (let (me (self))
       (attach :remote-cap [:remote :hits] (fn (_e m md) (send me [:remote-hit m md])))
-      (let (agent (spawn (telemetry/telemetry-serve-loop nil))
+      (let (agent (spawn (telemetry/telemetry-serve-loop {}))
             watcher (telemetry/telemetry-subscribe-to agent [:app :hit] [:remote :hits]))
         ;; the forwarder is installed once a probe emit comes back through it
         (eventually "the forwarder to be attached"
@@ -407,3 +407,47 @@
         (stop-serve agent)))
     (detach-all)
     (stop)))
+
+;; ---- stopping ends the process -----------------------------------------------
+;; The blocks above stop what they started and look no further, so a stop that did nothing
+;; passed them all and left its process running.
+(defn- ends-by? (watched stopping)
+  "Whether the live process `watched` ends once `stopping` has run."
+  (let (alive (proc/alive? watched)
+        watching (monitor watched))
+    (stopping)
+    (and alive (receive ([:down ^watching _ _] true) (after test/*wait-ms* false)))))
+
+(describe "telemetry — stopping ends the process"
+  :isolated (test "the listener"
+    (start)
+    (is (ends-by? (telemetry/pid) stop)))
+  (test "a node watcher"
+    (let (watcher (watch-nodes 20)) (is (ends-by? watcher (fn () (stop-watch-nodes watcher))))))
+  (test "a vitals watcher"
+    (let (watcher (watch-vitals 1000))
+      (is (ends-by? watcher (fn () (stop-watch-vitals watcher)))))))
+
+(describe "telemetry — a remote subscription ends with either side"
+  :isolated (test "stopping the subscriber, killing it, or stopping the agent detaches the forwarder"
+    (detach-all)
+    (let (agent (spawn (telemetry/telemetry-serve-loop {}))
+          ;; the event stays listed with nobody attached, so count who is
+          forwarders (fn () (count (get *handlers* [:app :hit] ())))
+          subscribed (fn ()
+                       (let (watcher (telemetry/telemetry-subscribe-to agent
+                                       [:app :hit]
+                                       [:remote :hits]))
+                         (eventually "the forwarder to be attached"
+                           (fn () (= (forwarders) 1)))
+                         watcher))
+          detached (fn () (eventually "the forwarder to be detached" (fn () (= (forwarders) 0)))))
+      (let (stopped (subscribed))
+        (is (ends-by? stopped (fn () (stop-subscribe-remote stopped))))
+        (detached))
+      ;; nothing tells the agent: it has to have been watching
+      (let (killed (subscribed)) (exit killed :kill) (detached))
+      (let (last-one (subscribed))
+        (is (ends-by? agent (fn () (stop-serve agent))))
+        (detached)
+        (stop-subscribe-remote last-one)))))

@@ -70,6 +70,21 @@
         (stop-logger)
         (is (includes? line "keep-me")))))
 
+  (test "set-level lets `debug` through, and stop-logger ends the logger"
+    (let (me (self)
+          running (start-logger {:level :info :backends [(lt-collect me)]})
+          watching (monitor (logger)))
+      (debug "too-quiet")
+      (set-level :debug)
+      (debug "heard")
+      (let (line (lt-line))
+        (is (includes? line "heard"))
+        (is (includes? line "DEBUG")))
+      (is (not (nil? running)))
+      (stop-logger)
+      (is (receive ([:down ^watching _ _] true) (after test/*wait-ms* false)))
+      (is (nil? (logger)))))
+
   (test "per-backend :min-level filters independently of the logger level"
     (let (me (self))
       (start-logger {:level :debug
