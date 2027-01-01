@@ -643,7 +643,9 @@ pub(super) fn request_device(
                 ..wgpu::Limits::default()
             },
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::default(),
+            // The card's memory taken in blocks of 8 MB, growing to 64, and not of 128 to 256: what is left
+            // of the last ones is held and used by nobody, 100 to 165 MB more in a game of 1.6 GB.
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
             trace: wgpu::Trace::Off,
         }),
     )
