@@ -61,7 +61,7 @@ pub fn size_px(_id: u64) -> Result<(u32, u32), String> {
 pub fn texture(
     _id: u64,
     _tex: u32,
-    _rgba: Vec<u8>,
+    _pixels: super::TexturePixels,
     _w: u32,
     _h: u32,
     _filter: super::TextureFilter,

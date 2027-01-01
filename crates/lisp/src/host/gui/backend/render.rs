@@ -5,6 +5,7 @@
 use super::hinted::{Hint, TextHinting};
 use super::rows::RowMap;
 use super::*;
+use crate::host::gui::packed_texture;
 
 // ---- rasterising the cell grid ------------------------------------------
 
@@ -339,8 +340,16 @@ pub(super) struct CpuTexture {
 }
 
 impl CpuTexture {
-    /// `rgba` (`w`×`h` straight-alpha bytes) kept for the CPU painter.
-    pub(super) fn new(w: u32, h: u32, rgba: Vec<u8>, filter: TextureFilter) -> CpuTexture {
+    /// `pixels` of `w`×`h` kept for the CPU painter: straight alpha, packed ones unpacked.
+    pub(super) fn new(w: u32, h: u32, pixels: TexturePixels, filter: TextureFilter) -> CpuTexture {
+        let rgba = match pixels {
+            TexturePixels::Whole(rgba) => rgba,
+            TexturePixels::Packed(blocks) => {
+                let mut rgba = packed_texture::unpacked(&blocks, w, h);
+                packed_texture::straight(&mut rgba);
+                rgba
+            }
+        };
         CpuTexture { w, h, rgba, filter }
     }
 }

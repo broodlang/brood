@@ -71,6 +71,7 @@ const EFFECTFUL: &[&str] = &[
     "%gui-text-contrast!",
     "%gui-texture",
     "%gui-texture-free",
+    "%gui-texture-packed",
     "%gui-title!",
     "%term-draw",
     "%term-emit",

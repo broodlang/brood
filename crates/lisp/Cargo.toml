@@ -66,7 +66,7 @@ dev-tools = ["toolchain"]
 # fallback and color emoji, via its bundled swash) into the monospace cell grid.
 # The display *protocol* is unchanged Brood data (render ops); these just paint it
 # to a window instead of a terminal. See src/host/gui.rs and std/tool/observer.blsp's `(observe)`.
-gui = ["dep:winit", "dep:softbuffer", "dep:cosmic-text", "dep:swash", "dep:skrifa", "clipboard"]
+gui = ["dep:bcdec_rs", "dep:winit", "dep:softbuffer", "dep:cosmic-text", "dep:swash", "dep:skrifa", "clipboard"]
 # Audio output (the `audio-beep` builtin), via `rodio`. OPT-IN and independent of
 # `gui` on purpose: rodio→cpal links `libasound.so.2` as a hard runtime dependency
 # on Linux, so a `gui` build that pulled it in would refuse to start on a box
@@ -338,6 +338,9 @@ ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lin
 # drop Wayland support, it would stop the crate compiling.
 winit = { version = "0.30", optional = true }
 softbuffer = { version = "0.4", optional = true }
+# Unpacks a packed texture (`%gui-texture-packed`, BC7) where nothing else can: for the CPU
+# painter and for a graphics card without the format. Pure Rust, no dependencies.
+bcdec_rs = { version = "0.2", optional = true }
 # Audio output for the `audio-beep` builtin (feature `audio`, pulled in by `gui`).
 # default-features off drops the format decoders (symphonia/flac/mp3/…); we keep
 # only `playback` (the cpal output path) — all we need to play synthesised tones.

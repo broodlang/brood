@@ -76,7 +76,7 @@ impl ApplicationHandler<UserEvent> for GuiApp {
             UserEvent::Texture {
                 id,
                 tex,
-                rgba,
+                pixels,
                 w: texture_width,
                 h: texture_height,
                 filter,
@@ -90,14 +90,14 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                                 render::CpuTexture::new(
                                     texture_width,
                                     texture_height,
-                                    rgba,
+                                    pixels,
                                     filter,
                                 ),
                             );
                         }
                         #[cfg(feature = "gui-gpu")]
                         Backend::Gpu(gpu) => {
-                            gpu.upload_texture(tex, &rgba, texture_width, texture_height, filter)
+                            gpu.upload_pixels(tex, &pixels, texture_width, texture_height, filter)
                         }
                     }
                 }

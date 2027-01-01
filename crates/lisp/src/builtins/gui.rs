@@ -223,6 +223,16 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Upload rgba — w*h*4 bytes (a bytes value or a vector of 0-255 ints), row-major, straight alpha — as texture tex of window id, for its [:sprite …] ops, sampled per filter: :nearest (each pixel one texel; pixel art stays crisp) or :smooth (bilinear; a painted sprite drawn scaled or turned keeps clean edges, ADR-783). The handle tex is the caller's (gui/texture allocates it), so a sheet's size can be kept beside it; re-uploading under a live handle replaces the texture and its filter. Errors when the byte count is not w*h*4, tex is negative or filter is none of them. Returns nil.",
         gui_texture);
     primitives.def(
+        "%gui-texture-packed",
+        Arity::exact(5),
+        Sig::new(
+            vec![int, int, Ty::of_tags(&[Tag::Bytes, Tag::Vector]), int, int],
+            nil_ty,
+        ),
+        &["id", "tex", "blocks", "w", "h"],
+        "Upload a w×h picture packed as BC7 blocks (16 bytes for every 4×4 texels, row by row, a side that is no multiple of 4 filled up; colours premultiplied by alpha) as texture tex of window id, for its [:sprite …] ops, sampled :smooth. A graphics card that has the format keeps the blocks as they are, a quarter of %gui-texture's memory; one without it, and the CPU painter, unpack them (ADR-1040). The handle tex is the caller's. Errors when the byte count is not the blocks' or tex is negative. Returns nil.",
+        gui_texture_packed);
+    primitives.def(
         "%gui-texture-free",
         Arity::exact(2),
         Sig::new(vec![int, int], nil_ty),

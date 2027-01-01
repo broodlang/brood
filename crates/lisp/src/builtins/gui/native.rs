@@ -423,7 +423,46 @@ pub(in crate::builtins) fn gui_texture(args: &[Value], _: EnvId, heap: &mut Heap
             )));
         }
     };
-    crate::host::gui::texture(id, tex, rgba, w, h, filter).map_err(LispError::runtime)?;
+    let pixels = crate::host::gui::TexturePixels::Whole(rgba);
+    crate::host::gui::texture(id, tex, pixels, w, h, filter).map_err(LispError::runtime)?;
+    Ok(Value::nil())
+}
+
+/// `(%gui-texture-packed id tex blocks w h)` — upload the BC7 `blocks` of a `w`×`h` picture as
+/// texture `tex` of window `id`, smooth, its colours premultiplied already (ADR-1040). The byte
+/// count is validated as `gui_texture` does it: sixteen bytes for every four by four texels, a
+/// side that is no multiple of four filled up.
+pub(in crate::builtins) fn gui_texture_packed(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    use crate::host::gui::{TextureFilter, TexturePixels, packed_bytes};
+    let id = gui_window_id(heap, "%gui-texture-packed", arg(args, 0))?;
+    let tex_i = expect_int(heap, "%gui-texture-packed", arg(args, 1))?;
+    let blocks = collect_bytes("%gui-texture-packed", arg(args, 2), heap)?;
+    let w_i = expect_int(heap, "%gui-texture-packed", arg(args, 3))?;
+    let h_i = expect_int(heap, "%gui-texture-packed", arg(args, 4))?;
+    let Ok(tex) = u32::try_from(tex_i) else {
+        return Err(LispError::runtime(format!(
+            "%gui-texture-packed: texture handle must be a non-negative int, got {tex_i}"
+        )));
+    };
+    let (Ok(w), Ok(h)) = (u32::try_from(w_i), u32::try_from(h_i)) else {
+        return Err(LispError::runtime(format!(
+            "%gui-texture-packed: a picture cannot be {w_i}x{h_i}"
+        )));
+    };
+    if w == 0 || h == 0 || packed_bytes(w, h) != blocks.len() as u64 {
+        return Err(LispError::runtime(format!(
+            "%gui-texture-packed: {w}x{h} needs {} bytes of blocks, got {}",
+            packed_bytes(w, h),
+            blocks.len()
+        )));
+    }
+    let pixels = TexturePixels::Packed(blocks);
+    crate::host::gui::texture(id, tex, pixels, w, h, TextureFilter::Smooth)
+        .map_err(LispError::runtime)?;
     Ok(Value::nil())
 }
 

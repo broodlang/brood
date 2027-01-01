@@ -45,7 +45,9 @@ use crate::core::sync::lock;
 use crate::core::value;
 #[cfg(feature = "gui-gpu")]
 use crate::host::gui::gpu::GpuWindow;
-use crate::host::gui::{FontChoice, FontInfo, FrameImage, Op, RenderSpec, TextureFilter};
+use crate::host::gui::{
+    FontChoice, FontInfo, FrameImage, Op, RenderSpec, TextureFilter, TexturePixels,
+};
 use std::collections::HashMap;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -93,7 +95,7 @@ pub(super) enum Request {
     Texture {
         id: u64,
         tex: u32,
-        rgba: Vec<u8>,
+        pixels: TexturePixels,
         w: u32,
         h: u32,
         filter: TextureFilter,
@@ -465,7 +467,7 @@ impl Painter {
             Request::Texture {
                 id,
                 tex,
-                rgba,
+                pixels,
                 w,
                 h,
                 filter,
@@ -475,14 +477,14 @@ impl Painter {
                     // window keeps it (`UserEvent::Texture`)
                     #[cfg(feature = "gui-gpu")]
                     if let Some(gpu) = &mut window.gpu {
-                        gpu.upload_texture(tex, &rgba, w, h, filter);
+                        gpu.upload_pixels(tex, &pixels, w, h, filter);
                         window.owe_paint();
                         return;
                     }
                     window
                         .renderer
                         .textures
-                        .insert(tex, CpuTexture::new(w, h, rgba, filter));
+                        .insert(tex, CpuTexture::new(w, h, pixels, filter));
                 }
             }
             Request::TextureFree { id, tex } => {

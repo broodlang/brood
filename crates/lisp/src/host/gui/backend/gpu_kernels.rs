@@ -11,7 +11,8 @@ use super::fonts::default_families;
 use super::render::Renderer;
 use crate::core::blob::SharedBlob;
 use crate::host::gui::gpu::{GpuWindow, hardware_adapters};
-use crate::host::gui::{KernelRun, Op, TextureFilter};
+use crate::host::gui::packed_texture::tests::plain_block;
+use crate::host::gui::{KernelRun, Op, TextureFilter, TexturePixels};
 use crate::host::native::Drawing;
 
 const SIDE: u32 = 16;
@@ -170,6 +171,50 @@ fn a_windows_texture_is_lent_to_a_kernel_on_the_gpu() {
         assert_eq!(painted(gpu, &frame(&[], &[3])), [[0, 255, 0], [0, 0, 255]]);
         let why = gpu.kernel(&run(&[], &[4])).expect_err("no such texture");
         assert!(why.contains("no texture 4"), "{why}");
+    });
+}
+
+/// A packed texture is drawn as a whole one of the same colours is, one whose sides are no whole
+/// blocks too: what fills it up to them is not shown, nor mixed in at its edge (ADR-1040).
+#[test]
+fn a_packed_texture_is_drawn_as_a_whole_one_on_the_gpu() {
+    let (red, green) = ([255, 0, 0, 255], [0, 255, 0, 255]);
+    let sprite = [Op::Sprite {
+        tex: 3,
+        x: 0.0,
+        y: 0.0,
+        w: 16.0,
+        h: 16.0,
+        uv: [0.0, 0.0, 1.0, 1.0],
+        tint: [255; 4],
+        rot: 0.0,
+    }];
+    each(|gpu, painted| {
+        // (six by two: four texels of red, two of green, and two more that fill the block)
+        let blocks = [plain_block(red), plain_block(green)].concat();
+        gpu.upload_pixels(
+            3,
+            &TexturePixels::Packed(blocks),
+            6,
+            2,
+            TextureFilter::Smooth,
+        );
+        let packed = painted(gpu, &sprite);
+        let row = [red, red, red, red, green, green].concat();
+        gpu.upload_texture(3, &row.repeat(2), 6, 2, TextureFilter::Smooth);
+        let whole = painted(gpu, &sprite);
+        assert_eq!(packed, whole);
+        // (were the filling shown, the middle of the right half would be half red)
+        assert!(whole[1][1] > 200, "{whole:?}");
+        // (blocks that are not the picture's are not kept)
+        gpu.upload_pixels(
+            3,
+            &TexturePixels::Packed(vec![0; 16]),
+            6,
+            2,
+            TextureFilter::Smooth,
+        );
+        assert_eq!(painted(gpu, &sprite), whole);
     });
 }
 

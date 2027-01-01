@@ -2598,9 +2598,10 @@ mod cell_region_tests {
     ) -> Vec<u32> {
         let mut renderer = Renderer::new(1.0, default_families(), 14.0);
         let (cell_width, cell_height) = (renderer.cell_w.max(1), renderer.cell_h.max(1));
-        renderer
-            .textures
-            .insert(1, CpuTexture::new(texture_width, 1, rgba, filter));
+        renderer.textures.insert(
+            1,
+            CpuTexture::new(texture_width, 1, TexturePixels::Whole(rgba), filter),
+        );
         let mut pixels = vec![ground; width];
         let mut canvas = Canvas::full(&mut pixels, width, 1);
         let sprite = Op::Sprite {

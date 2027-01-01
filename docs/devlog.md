@@ -5960,3 +5960,4 @@ passed over, as editors add their own.
 **2027-01-01: a deep recursion of plain integers ends on one core (KI-508).** The compiler thread's own map answered a function that had left the register worker with that worker. Found by running the `brood` command by hand; twice as fast on many cores as well.
 
 **2027-01-01: the REPL no longer warns about right definitions (KI-509).** `reflect/check` knows what the form it reads defines and guards, as the check of a file does: a function that calls itself is not unbound at its first definition, and a redefinition is measured by its own parameters. Found by driving the REPL on a terminal.
+**2027-01-01: a window takes a texture packed as BC7 (ADR-1040).** `%gui-texture-packed`, and `:texture-packed` of `gui-display`: a quarter of the card's memory. Where the card has no such format, and for the CPU painter, the blocks are unpacked.

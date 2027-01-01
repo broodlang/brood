@@ -88,7 +88,7 @@ pub use primitives::{
 use super::{
     CursorShape, InputKind, Key, KeyRepeat, Keystroke, LatencyHistogram, LatencyLog, LatencySample,
     Mouse, MouseAction, MouseButton, Op, OptionMeta, PAINT_PHASES, PaintSplit, PresentLog,
-    PresentSample, RepeatCounts, TextureFilter, WheelMode, WindowSpec,
+    PresentSample, RepeatCounts, TextureFilter, TexturePixels, WheelMode, WindowSpec,
 };
 
 use crate::core::sync::lock;
@@ -264,15 +264,15 @@ enum UserEvent {
         w: u32,
         h: u32,
     },
-    /// Upload a texture for window `id`'s `:sprite` ops: `rgba` is `w*h*4` bytes,
-    /// row-major straight alpha, and `tex` the handle the Brood side already returned
+    /// Upload a texture for window `id`'s `:sprite` ops: its `pixels` whole or packed
+    /// (`TexturePixels`), and `tex` the handle the Brood side already returned
     /// for it (allocated there from a counter, so `gui-texture` needs no round trip),
     /// sampled per `filter` (ADR-783). The GPU target keeps it on the device, the CPU
     /// target in the renderer (`paint::paint_sprite`). Behind `gui-texture`.
     Texture {
         id: u64,
         tex: u32,
-        rgba: Vec<u8>,
+        pixels: TexturePixels,
         w: u32,
         h: u32,
         filter: TextureFilter,

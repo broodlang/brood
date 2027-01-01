@@ -138,6 +138,20 @@
                 :no-error (catch e (error-message e))))
       (is (includes? msg "bytes of rgba")))))
 
+(describe "%gui-texture-packed — validated before it reaches the backend (ADR-1040)"
+  (test "sixteen bytes for every four by four texels, a side that is no multiple of four filled up"
+    (let (refusal (fn (size w h)
+                    (try
+                      (%gui-texture-packed 999999 1 (into [] (seq/repeat size 0)) w h)
+                      :no-error (catch e (error-message e))))
+          of-size? (fn (answer)
+                     (or (= answer :no-error) (not (includes? answer "bytes of blocks")))))
+      (is (of-size? (refusal 16 4 4)))
+      (is (of-size? (refusal 64 5 5)))
+      (is (includes? (refusal 16 5 5) "5x5 needs 64 bytes of blocks, got 16"))
+      (is (includes? (refusal 0 0 4) "bytes of blocks"))
+      (is (includes? (refusal 16 -4 4) "cannot be -4x4")))))
+
 (describe "gui/texture-filter — the options map's :filter (ADR-783)"
   (test "no :filter is :nearest — pixel art stays the default"
     (assert= (gui/texture-filter {}) :nearest)

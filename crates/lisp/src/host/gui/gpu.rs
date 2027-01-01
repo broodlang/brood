@@ -102,7 +102,9 @@ use crate::host::gui::backend::{
     luminance, paint_stall_ms, snap_hairline, text_px_width, text_units, unit_cells,
 };
 use crate::host::gui::effects::{EmitterStep, FrameEffects};
-use crate::host::gui::{Align, CursorStyle, Face, MAX_PARTICLES, Op, TextureFilter};
+use crate::host::gui::{
+    Align, CursorStyle, Face, MAX_PARTICLES, Op, TextureFilter, TexturePixels, packed_texture,
+};
 // A raw tab advances to the next SCREEN stop of the fixed `TAB_WIDTH`, as the CPU painter's
 // does (`backend.rs`): the painter cannot read a program's `*tab-width*` (ADR-537), so a
 // program that wants its own width expands tabs before it paints (`string/expand-tabs`).
@@ -125,6 +127,9 @@ struct GpuTexture {
     bind_group: wgpu::BindGroup,
     /// The texture itself, lent to a kernel that names it (ADR-987).
     texture: wgpu::Texture,
+    /// The share of each side that is the picture: under one for a packed texture whose side is
+    /// no multiple of four, filled up to a whole block (ADR-1040).
+    shown: [f32; 2],
     /// How its sprites sample it (ADR-783): a smooth texture is bound with the linear
     /// sampler and its texels are premultiplied, so its quads draw in `sprite_mode`'s mode.
     filter: TextureFilter,
@@ -454,7 +459,7 @@ impl GpuWindow {
         self.last_fragments
     }
 
-    /// An empty `w`×`h` RGBA8 texture on the device, with the bind
+    /// An empty `w`×`h` texture of `format` on the device, with the bind
     /// group the textured pipeline samples it through — by the nearest sampler, or the linear
     /// one for a smooth `filter`. Or why the card made none: it is out of memory, or refuses the
     /// size. An error the device keeps for no one ends the window's thread, and every window
@@ -464,10 +469,11 @@ impl GpuWindow {
         w: u32,
         h: u32,
         filter: TextureFilter,
+        format: wgpu::TextureFormat,
     ) -> Result<(wgpu::Texture, wgpu::BindGroup), String> {
         let memory = self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let refused = self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let made = self.create_texture_unchecked(w, h, filter);
+        let made = self.create_texture_unchecked(w, h, filter, format);
         let refused = pollster::block_on(refused.pop());
         let memory = pollster::block_on(memory.pop());
         // (out of memory first: what the card refuses of a texture it never made follows from it)
@@ -484,6 +490,7 @@ impl GpuWindow {
         w: u32,
         h: u32,
         filter: TextureFilter,
+        format: wgpu::TextureFormat,
     ) -> (wgpu::Texture, wgpu::BindGroup) {
         let sampler = match filter {
             TextureFilter::Nearest => &self.sampler,
@@ -499,7 +506,7 @@ impl GpuWindow {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
@@ -553,22 +560,96 @@ impl GpuWindow {
         if w == 0 || h == 0 || rgba.len() as u64 != w as u64 * h as u64 * 4 {
             return;
         }
-        let (texture, bind_group) = match self.create_texture(w, h, filter) {
-            Ok(made) => made,
+        match filter {
+            TextureFilter::Nearest => self.upload_texels(tex, rgba, w, h, filter),
+            TextureFilter::Smooth => self.upload_texels(tex, &premultiplied(rgba), w, h, filter),
+        }
+    }
+
+    /// `upload_texture` for pixels whole or packed.
+    pub fn upload_pixels(
+        &mut self,
+        tex: u32,
+        pixels: &TexturePixels,
+        w: u32,
+        h: u32,
+        filter: TextureFilter,
+    ) {
+        match pixels {
+            TexturePixels::Whole(rgba) => self.upload_texture(tex, rgba, w, h, filter),
+            TexturePixels::Packed(blocks) => self.upload_packed(tex, blocks, w, h),
+        }
+    }
+
+    /// `gui-texture-packed`: keep the BC7 `blocks` of a `w`×`h` picture as texture `tex`, smooth,
+    /// its colours premultiplied already (ADR-1040). A card without the format keeps it whole.
+    fn upload_packed(&mut self, tex: u32, blocks: &[u8], w: u32, h: u32) {
+        if w == 0 || h == 0 || blocks.len() as u64 != packed_texture::packed_bytes(w, h) {
+            return;
+        }
+        let filter = TextureFilter::Smooth;
+        if !self
+            .device
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        {
+            let rgba = packed_texture::unpacked(blocks, w, h);
+            self.upload_texels(tex, &rgba, w, h, filter);
+            return;
+        }
+        // (a packed texture's sides are whole blocks)
+        let [wide, high] = [w, h].map(|side| side.next_multiple_of(packed_texture::BLOCK_SIDE));
+        let Some((texture, bind_group)) =
+            self.texture_for(tex, wide, high, filter, wgpu::TextureFormat::Bc7RgbaUnorm)
+        else {
+            return;
+        };
+        self.queue.write_texture(
+            texture.as_image_copy(),
+            blocks,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(
+                    wide / packed_texture::BLOCK_SIDE * packed_texture::BLOCK_BYTES,
+                ),
+                rows_per_image: Some(high / packed_texture::BLOCK_SIDE),
+            },
+            texture.size(),
+        );
+        let shown = [w as f32 / wide as f32, h as f32 / high as f32];
+        self.keep_texture(tex, texture, bind_group, shown, filter);
+    }
+
+    /// Keep `texels`, as the device is to hold them, as texture `tex`.
+    fn upload_texels(&mut self, tex: u32, texels: &[u8], w: u32, h: u32, filter: TextureFilter) {
+        let Some((texture, bind_group)) =
+            self.texture_for(tex, w, h, filter, wgpu::TextureFormat::Rgba8Unorm)
+        else {
+            return;
+        };
+        self.write_rgba(&texture, 0, 0, texels, w, h);
+        self.keep_texture(tex, texture, bind_group, [1.0; 2], filter);
+    }
+
+    /// An empty texture for the app's `tex`, or None where the card made none: the app is told,
+    /// and what was kept under the handle goes (it is not this picture: a sprite of it draws
+    /// nothing).
+    fn texture_for(
+        &mut self,
+        tex: u32,
+        w: u32,
+        h: u32,
+        filter: TextureFilter,
+        format: wgpu::TextureFormat,
+    ) -> Option<(wgpu::Texture, wgpu::BindGroup)> {
+        match self.create_texture(w, h, filter, format) {
+            Ok(made) => Some(made),
             Err(why) => {
-                // (what was kept under the handle is not this picture: a sprite of it draws nothing)
                 self.textures.remove(&tex);
                 self.not_made(&format!("texture {tex}: {why}"));
-                return;
-            }
-        };
-        match filter {
-            TextureFilter::Nearest => self.write_rgba(&texture, 0, 0, rgba, w, h),
-            TextureFilter::Smooth => {
-                self.write_rgba(&texture, 0, 0, &premultiplied(rgba), w, h);
+                None
             }
         }
-        self.keep_texture(tex, texture, bind_group, filter);
     }
 
     /// The card did not make `what`: the window goes on without it, and its app is told, once
@@ -585,6 +666,7 @@ impl GpuWindow {
         tex: u32,
         texture: wgpu::Texture,
         bind_group: wgpu::BindGroup,
+        shown: [f32; 2],
         filter: TextureFilter,
     ) {
         self.textures.insert(
@@ -592,6 +674,7 @@ impl GpuWindow {
             GpuTexture {
                 bind_group,
                 texture,
+                shown,
                 filter,
             },
         );
@@ -634,8 +717,12 @@ impl GpuWindow {
             return Some(*id);
         }
         // resampled to exactly the drawn pixels already, so nearest maps texel to pixel
-        let (texture, bind_group) = match self.create_texture(width, height, TextureFilter::Nearest)
-        {
+        let (texture, bind_group) = match self.create_texture(
+            width,
+            height,
+            TextureFilter::Nearest,
+            wgpu::TextureFormat::Rgba8Unorm,
+        ) {
             Ok(made) => made,
             Err(why) => {
                 self.not_made(&format!("a picture: {why}"));
@@ -651,6 +738,7 @@ impl GpuWindow {
             GpuTexture {
                 bind_group,
                 texture,
+                shown: [1.0; 2],
                 filter: TextureFilter::Nearest,
             },
         );

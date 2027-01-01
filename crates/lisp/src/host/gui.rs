@@ -1704,6 +1704,9 @@ const NOT_COMPILED: &str = "gui backend not compiled in — this `brood` was bui
      from the defaults, so pass every option you want on one line). Building with cargo directly: \
      `--features gui`.";
 
+mod packed_texture;
+pub use packed_texture::{TexturePixels, packed_bytes};
+
 #[cfg(not(feature = "gui"))]
 mod disabled;
 

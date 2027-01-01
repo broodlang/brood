@@ -536,13 +536,15 @@ impl GpuWindow {
                 } => {
                     if let Some(texture) = self.textures.get(tex) {
                         let mode = sprite_mode(texture.filter);
+                        let [across, down] = texture.shown;
+                        let [left, top, right, bottom] = *uv;
                         fb.textured(
                             TexKey::User(*tex),
                             *x,
                             *y,
                             *w,
                             *h,
-                            *uv,
+                            [left * across, top * down, right * across, bottom * down],
                             *tint,
                             mode,
                             *rot,

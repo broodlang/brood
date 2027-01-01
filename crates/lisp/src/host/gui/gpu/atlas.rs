@@ -50,14 +50,18 @@ impl GpuWindow {
         let mut page_index = self.atlas.len().saturating_sub(1);
         loop {
             if page_index >= self.atlas.len() {
-                let (texture, bind_group) =
-                    match self.create_texture(ATLAS_SIZE, ATLAS_SIZE, TextureFilter::Nearest) {
-                        Ok(made) => made,
-                        Err(why) => {
-                            self.not_made(&format!("text, its glyphs' page: {why}"));
-                            return None;
-                        }
-                    };
+                let (texture, bind_group) = match self.create_texture(
+                    ATLAS_SIZE,
+                    ATLAS_SIZE,
+                    TextureFilter::Nearest,
+                    wgpu::TextureFormat::Rgba8Unorm,
+                ) {
+                    Ok(made) => made,
+                    Err(why) => {
+                        self.not_made(&format!("text, its glyphs' page: {why}"));
+                        return None;
+                    }
+                };
                 self.atlas.push(AtlasPage {
                     texture,
                     bind_group,

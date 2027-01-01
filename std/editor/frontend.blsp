@@ -404,6 +404,7 @@ their input. Both are deferred trade-offs (ADR-059), fine for the observer.
        ;; in `editor/serve/remote-display`, so an app written against a display runs
        ;; unchanged in its own window or in a thin client's.
        :texture (fn (tex rgba w h filter) (%gui-texture id tex rgba w h filter))
+       :texture-packed (fn (tex blocks w h) (%gui-texture-packed id tex blocks w h))
        :texture-free (fn (tex) (%gui-texture-free id tex))
        :sound (fn (snd pcm rate channels) (%gui-sound id snd rate channels pcm))
        :sound-free (fn (snd) (%gui-sound-free id snd))

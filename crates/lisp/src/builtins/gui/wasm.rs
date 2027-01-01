@@ -48,6 +48,7 @@ wasm_unsupported_builtins!(
     gui_key_repeats,
     gui_settle,
     gui_texture,
+    gui_texture_packed,
     gui_texture_free,
     gui_input,
     gui_sound,
