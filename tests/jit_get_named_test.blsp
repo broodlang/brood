@@ -17,13 +17,14 @@
 
 (defn gn-hot (m) (get m :speed))
 (defn gn-by-value (m key) (get m key))
-(defn- gn-sum (m times total) (if (= times 0) total (gn-sum m (- times 1) (+ total (gn-hot m)))))
+(defn- gn-sum (m times total)
+  (if (= times 0) total (gn-sum m (- times 1) (+ total (check-allow :type-mismatch (gn-hot m))))))
 
 ;; several names at once, so that they lie at different depths as the map grows
 (defn gn-four (m) [(get m :speed) (get m :offset) (get m :heading) (get m :missing)])
 (defn gn-four-by-value (m)
   (into [] (seq/mapv [:speed :offset :heading :missing] (fn (key) (gn-by-value m key)))))
-(defn gn-any (m) (get m :speed))
+(defn gn-any (m) (check-allow :type-mismatch (get m :speed)))
 
 (defn- gn-warm ()
   (fold (range 3000)
