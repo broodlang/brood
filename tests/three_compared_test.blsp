@@ -9,7 +9,9 @@
 
 ;; the chain itself, as four and more arguments go by it
 (defn- tc-chain (compare values)
-  (if (empty? (rest values)) true (if (compare (first values) (first (rest values))) (tc-chain compare (rest values)) false)))
+  (if (empty? (rest values))
+    true
+    (if (compare (first values) (first (rest values))) (tc-chain compare (rest values)) false)))
 
 (defn- tc-raises? (thunk) (try (do (thunk) false) (catch _ true)))
 
@@ -26,7 +28,10 @@
             (assert= (tc-chain (fn (x y) (= x y)) three) (= a b c)))))))
 
   (test "answer the same called by their names and handed over"
-    (assert= [true false true true false] (into [] (seq/mapv [[< 1 2 3] [> 1 2 3] [<= 1 1 2] [>= 2 2 1] [= 1 1 2]] (fn ([compare a b c]) (compare a b c)))))
+    (assert= [true false true true false]
+      (into []
+        (seq/mapv [[< 1 2 3] [> 1 2 3] [<= 1 1 2] [>= 2 2 1] [= 1 1 2]]
+          (fn ([compare a b c]) (compare a b c)))))
     (assert= true (apply < [1 2 3]))
     (assert= true (= [1 [2]] [1 [2]] [1 [2]])))
 
