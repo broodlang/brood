@@ -1044,8 +1044,22 @@ pub(super) fn refresh_millihertz(window: &Window) -> Option<u32> {
 /// The screens there are as `window` sees them, from left to right and then from the top: an
 /// order that holds while nobody moves them, whichever the system names first.
 pub(super) fn screens_of(window: &Window) -> Vec<winit::monitor::MonitorHandle> {
-    let mut screens: Vec<_> = window.available_monitors().collect();
-    screens.sort_by_key(|screen| (screen.position().x, screen.position().y));
+    each_once(window.available_monitors().collect(), |screen| {
+        let position = screen.position();
+        (position.x, position.y, screen.name(), screen.size())
+    })
+}
+
+/// `screens` in the order of what `known_by` says of each, every one of them once: under GNOME
+/// winit names each of a desktop's screens twice, and a place in the list was then the screen
+/// before it again. Two that show the same picture stand in one place under two names, and
+/// stay two.
+pub(super) fn each_once<Screen, Known: Ord>(
+    mut screens: Vec<Screen>,
+    known_by: impl Fn(&Screen) -> Known,
+) -> Vec<Screen> {
+    screens.sort_by_key(&known_by);
+    screens.dedup_by_key(|screen| known_by(screen));
     screens
 }
 

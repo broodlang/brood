@@ -61,3 +61,27 @@ fn an_unknown_refresh_is_asked_again_soon() {
     assert!(!refresh_reread_due(ms(500), true));
     assert!(refresh_reread_due(ms(1000), true));
 }
+
+/// A desktop that names its screens twice over (GNOME, through winit) has each of them once in
+/// the list, from left to right, and a screen that mirrors another is still one of its own.
+#[test]
+fn a_screen_named_twice_is_listed_once() {
+    let named = vec![
+        (1920, 0, "DP-1"),
+        (0, 0, "HDMI-3"),
+        (1004, 1080, "eDP-1"),
+        (0, 0, "HDMI-3"),
+        (1920, 0, "DP-1"),
+        (1004, 1080, "eDP-1"),
+        (1920, 0, "HDMI-4"),
+    ];
+    assert_eq!(
+        super::each_once(named, |screen| *screen),
+        vec![
+            (0, 0, "HDMI-3"),
+            (1004, 1080, "eDP-1"),
+            (1920, 0, "DP-1"),
+            (1920, 0, "HDMI-4"),
+        ]
+    );
+}
