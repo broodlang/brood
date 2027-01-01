@@ -89,7 +89,20 @@ and a release is later than its own pre-releases ([[version/newer?]]).
                     (json/decode (string/bytes-> body))
                     (catch e (failure (error-message e))))
           tag (if (map? release) (get release :tag_name) nil))
-      (if (string? tag) tag (failure "update-brood: the latest release has no tag")))))
+      (cond
+        (failure? release)
+          (failure "update-brood: cannot read the latest release: " (error-message release))
+        (string? tag) tag
+        else (failure "update-brood: the latest release has no tag")))))
+
+(defn- writable-directory (directory)
+  ;; `directory`, made when it is missing, or why nothing can be installed there: asked before
+  ;; the download, not found out after it
+  (let (probe (path/join directory ".brood-update"))
+    (try
+      (do (file/mkdir directory) (file/spit probe "") (file/rm probe) directory)
+      (catch problem
+        (failure "update-brood: cannot install to " directory ": " (error-message problem))))))
 
 (defn- install-directory (explicit)
   ;; The directory the running `nest` is in: `install.sh` put all three binaries there.
@@ -164,7 +177,8 @@ and a release is later than its own pre-releases ([[version/newer?]]).
 (defn update (&optional (options {}))
   "Update the installed Brood to the latest release, or to `:version` (a tag like
 `\"v0.34.0\"`), into `:dir` (default: the directory of the running `nest`). With `:check`
-true, only says whether a newer release exists. Returns 0 when done or already current, and
+true, only says whether a newer release exists. A `:dir` is installed to even when the
+running Brood is the latest: what is there may be another. Returns 0 when done or already current, and
 1 with a message on stderr on any failure. Backs `nest update-brood`.
 
     (update-brood/update {:check true})   ;~> 0 — says whether a newer release exists, installs nothing"
@@ -174,11 +188,11 @@ true, only says whether a newer release exists. Returns 0 when done or already c
                         target
                         (release-target (system/target)))
                   (cond
-                    (and (nil? version) (not (version-newer? tag current)))
+                    (and (nil? version) (or check (nil? dir)) (not (version-newer? tag current)))
                       (do (say "brood " current " is the latest release") :current)
                     check (do (say tag " is available (installed: " current ")") :available)
                     else
-                      (with (directory (install-directory dir))
+                      (with (chosen (install-directory dir) directory (writable-directory chosen))
                         (install-release tag target directory)))))
     (if (failure? outcome)
       (do (io/puts (error-message outcome) :to *err*) 1)

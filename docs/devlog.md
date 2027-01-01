@@ -5952,3 +5952,5 @@ passed over, as editors add their own.
 **2027-01-01: `nest rename` of a name no file has fails, and says so.** It said "0 file(s) changed" and succeeded, whichever way it was asked to rename.
 
 **2027-01-01: `nest observe --connect` and `nest attach` say in one line why a node cannot be reached (KI-505).** A wrong cookie is named as that, by every `node/connect`. Neither writes terminal codes any more unless it took the terminal.
+
+**2027-01-01: an HTTP answer that stops short is a failure (KI-506).** `http/request`, `fetch` and `post` gave it as a whole response. They decode a chunked body now too. `nest update-brood --dir` installs even when the running Brood is the latest, makes a missing directory, and says before the download when it cannot write there.

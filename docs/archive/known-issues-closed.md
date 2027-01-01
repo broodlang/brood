@@ -16,6 +16,26 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-506 — ✅ FIXED 2027-01-01. `http/request`, `fetch` and `post` gave an answer that was cut off as a whole one
+
+The one-shot client reads until the server closes and parsed whatever had come. Nothing compared
+it with what the head declares, so a connection that broke half way was a response with status
+200 and half a body, and a server that closed without a word was one with status 0. A body sent
+in chunks came back with the chunk sizes in it. The kept-open `connection` frames its answers and
+never had any of this.
+
+`http-whole-response` (`std/net/http.blsp`) asks the head how the body ends. Short of that, the
+answer is a `failure`: `http: the response stopped short (8 of 100 bytes)`. A body that declares
+no length still ends at the close, as HTTP/1.0 has it, so a cut there cannot be seen.
+
+Found while running `nest update-brood` by hand. Three faults of its own are fixed with it: `--dir`
+installed nothing when the running Brood was the latest; a directory it could not write to was
+found out after the download, with a trace; and an answer it could not read was "no tag".
+
+Guards: `tests/http_test.blsp`, "an answer that stops short is a failure, not a response", sixteen
+clients at once included, and `crates/nest/tests/update_brood_command.rs`; each sabotaged. That
+`--dir` installs the latest over the latest was checked by hand: a test would need the network.
+
 ## KI-505 — ✅ FIXED 2027-01-01. `nest observe --connect` and `nest attach` left a trace for a node out of reach, and wrote terminal codes they had no reason to
 
 Found by running both at a pseudo-terminal. The comments beside both calls promised "a clean

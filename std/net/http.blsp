@@ -716,6 +716,54 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
       (bytes? b) (string/bytes-> b)
       else (error "body-text: the body is neither bytes nor a string: " (pr-str b)))))
 
+;; How an answer is framed, asked the same way by both clients.
+(defn- http-bodiless? (method status)
+  (or (= method "HEAD") (= status 204) (= status 304) (< status 200)))
+
+(defn- http-chunked? (headers)
+  (includes? (string/lower (or (/get headers "transfer-encoding") "")) "chunked"))
+
+(defn- http-declared-length (headers)
+  ;; the length the answer says its body has, or nil
+  (let (length (string/->number (or (/get headers "content-length") "x")))
+    (when (int? length) length)))
+
+(defn- http-stopped-short (have)
+  (failure "http: the response stopped short (" have ")"))
+
+(defn- http-dechunk (body at acc)
+  ;; the chunked `body`, all of it read, from `at`: its bytes, or a failure. The trailers
+  ;; after the last chunk are not looked at: by then the body is whole.
+  (let (end (bytes/index-of body #b"\r\n" at))
+    (if (nil? end)
+      (http-stopped-short "before its last chunk")
+      (let (text (string/trim (string/bytes-> (bytes/slice body at end) :lossy))
+            size (string/->number (first (string/split text ";")) 16)
+            from (+ end 2))
+        (cond
+          (or (not (int? size)) (< size 0)) (failure "http: a bad chunk size: " text)
+          (= size 0) (bytes/append (reverse acc))
+          (< (count body) (+ from size 2)) (http-stopped-short "inside a chunk")
+          else (http-dechunk body (+ from size 2) (cons (bytes/slice body from (+ from size)) acc)))))))
+
+(defn- http-whole-response (method raw)
+  ;; `raw`, all the server sent before it closed, as a response: or a failure when it closed
+  ;; before the end its own head declares. Only a body that declares none ends at the close.
+  (if (nil? (bytes/index-of raw #b"\r\n\r\n"))
+    (http-stopped-short (if (= (count raw) 0) "nothing came" "inside its head"))
+    (let (resp (parse-response raw)
+          headers (/get resp :headers)
+          body (/get resp :body)
+          length (http-declared-length headers))
+      (cond
+        (http-bodiless? method (/get resp :status)) resp
+        (http-chunked? headers)
+          (let (whole (http-dechunk body 0 nil))
+            (if (failure? whole) whole (assoc resp :body whole)))
+        (and length (< (count body) length))
+          (http-stopped-short (str (count body) " of " length " bytes"))
+        else resp))))
+
 ;; Collect the response delivered as messages until close; [:ok bytes] or
 ;; [:error msg]. `acc` is the chunks in reverse, `have` their running byte total;
 ;; ONE `bytes/append` at close (the reversed chunk list is an iolist, so plaintext
@@ -769,7 +817,7 @@ any header carries a CR or LF (request splitting).
       (render-headers headers)
       "\r\n")))
 
-(defn- http-collect-response (sock wait)
+(defn- http-collect-response (sock method wait)
   ;; `request`'s read: the whole response off a connected `sock`, then the socket closed
   (let (result (try
                  (http-collect sock nil 0 wait)
@@ -783,14 +831,15 @@ any header carries a CR or LF (request splitting).
     (tcp/close sock)
     (if (= (first result) :error)
       (failure (second result))
-      (parse-response (second result)))))
+      (http-whole-response method (second result)))))
 
 (defn request (method url &optional (opts {}))
   "Make an HTTP/1.0 request: `method` (e.g. \"GET\"/\"POST\"), `url` (http or https),
 and `opts` `{:headers <name→value map> :body <string|bytes|iolist>}`. Always
 returns a response map `{:status :headers :body}` — `:body` is a byte-faithful
 `bytes` value (`(body-text resp)` decodes a text body) — whatever the status; a
-transport failure (no connection, a dropped read, a timeout) is a `failure` whose
+transport failure (no connection, a dropped read, a timeout, an answer that ends before the
+length or the last chunk it declared) is a `failure` whose
 message says why, since no response exists to answer with. Adds Host / User-Agent /
 Connection: close, and (with a body) Content-Length as the body's byte count —
 each overridable via `:headers`. Over `https://`, `opts` may also carry `:ca` —
@@ -838,7 +887,7 @@ process (it `receive`s the response); the root process counts."
                (catch e (failure (error-message e)))))
     (if (failure? sock)
       sock
-      (http-collect-response sock wait))))
+      (http-collect-response sock method wait))))
 
 (defn fetch (url &optional (opts {}))
   "GET `url` (http or https) — `request` with method \"GET\". `opts` may carry a
@@ -952,9 +1001,9 @@ nothing but its close.
             headers (/get resp :headers)
             status (/get resp :status)
             connection (string/lower (or (get headers "connection") ""))
-            chunked? (includes? (string/lower (or (get headers "transfer-encoding") "")) "chunked")
-            length (string/->number (or (get headers "content-length") "x"))
-            no-body? (or (= method "HEAD") (= status 204) (= status 304) (< status 200))
+            chunked? (http-chunked? headers)
+            length (http-declared-length headers)
+            no-body? (http-bodiless? method status)
             body (cond
                    no-body? [#b"" rest]
                    chunked? (http-read-chunks sock rest nil 0)

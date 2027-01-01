@@ -764,3 +764,65 @@
         (receive
           ([:answer expected ok?] (assert= [expected true] [expected ok?]))
           (after 10000 (is false)))))))
+
+(defn- answer-once (listener answer)
+  ;; send `answer` as it stands to the next client, and close
+  (receive
+    ([:tcp-accept ^listener client] (tcp/set-binary client true)
+      (when (tcp/controlling-process client (self))
+        (read-request client)
+        (tcp/send client answer)
+        (tcp/close client)))
+    (after test/*wait-ms* nil)))
+
+(defn- asked-of (answer ask)
+  "What `ask`, given the URL of a server that sends the bytes `answer` and closes, returns."
+  (let (me (self))
+    (spawn (let (listener (listen 0))
+             (send me [:port (tcp/local-port listener)])
+             (answer-once listener answer)))
+    (let (port (receive ([:port port] port) (after test/*wait-ms* (error "no server"))))
+      (ask (str "http://127.0.0.1:" port "/")))))
+
+(describe "http: an answer that stops short is a failure, not a response"
+  (defn- why (answer)
+    (let (got (asked-of answer fetch)) (if (failure? got) (error-message got) got)))
+  (test "a body shorter than its Content-Length"
+    (assert= "http: the response stopped short (8 of 100 bytes)"
+      (why "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{\"tag_na"))
+    (assert= "http: the response stopped short (0 of 100 bytes)"
+      (why "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")))
+  (test "a chunked body without its last chunk"
+    (assert= "http: the response stopped short (inside a chunk)"
+      (why "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n40\r\n{\"tag_na"))
+    (assert= "http: the response stopped short (before its last chunk)"
+      (why "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n8\r\n{\"tag_na\r\n")))
+  (test "a head without its end, and no answer at all"
+    (assert= "http: the response stopped short (inside its head)"
+      (why "HTTP/1.1 200 OK\r\nContent-Le"))
+    (assert= "http: the response stopped short (nothing came)" (why "")))
+  (test "post says it too"
+    (is (failure? (asked-of "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nhalf"
+                    (fn (url) (post url "{}"))))))
+  (test "a whole chunked body is its bytes, without the framing"
+    (assert= "hello, world"
+      (body-text (answered (asked-of "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;note=1\r\nhello\r\n7\r\n, world\r\n0\r\n\r\n"
+                             fetch)))))
+  (test "a length that describes no body is no shortfall"
+    (let (head "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n")
+      (assert= 200 (:status (answered (asked-of head (fn (url) (request "HEAD" url)))))))
+    (assert= 304
+      (:status (answered (asked-of "HTTP/1.1 304 Not Modified\r\nContent-Length: 100\r\n\r\n" fetch)))))
+  (test "a body that declares no length ends at the close"
+    (assert= "all of it" (body-text (answered (asked-of "HTTP/1.0 200 OK\r\n\r\nall of it" fetch)))))
+  (test "across processes: each of many clients is told of its own"
+    (let (me (self) numbers (range 0 16))
+      (doseq (number numbers)
+        (spawn (let (whole? (math/even? number)
+                     got (asked-of (str "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
+                                     (if whole? "full" "cut"))
+                           fetch))
+                 (send me [:got number (if (failure? got) :short (body-text got))]))))
+      (doseq (number numbers)
+        (assert= (if (math/even? number) "full" :short)
+          (receive ([:got ^number outcome] outcome) (after test/*wait-ms* :timeout)))))))
