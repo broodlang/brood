@@ -165,7 +165,15 @@ pub(super) fn handshake<S: Read + Write>(stream: &mut S, role: Role) -> io::Resu
                     mac: my_mac_under(&cookie),
                 },
             )?;
-            if !ct_eq(&read_auth(stream)?, &expected_peer_mac_under(&cookie)) {
+            // A responder that does not accept our proof closes the link without an answer.
+            let answer = read_auth(stream).map_err(|error| match error.kind() {
+                io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the node refused our cookie (both ends need the same one)",
+                ),
+                _ => error,
+            })?;
+            if !ct_eq(&answer, &expected_peer_mac_under(&cookie)) {
                 return Err(mismatch());
             }
             None

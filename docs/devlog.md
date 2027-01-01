@@ -5950,3 +5950,5 @@ and left the name unbound in the running program.
 passed over, as editors add their own.
 
 **2027-01-01: `nest rename` of a name no file has fails, and says so.** It said "0 file(s) changed" and succeeded, whichever way it was asked to rename.
+
+**2027-01-01: `nest observe --connect` and `nest attach` say in one line why a node cannot be reached (KI-505).** A wrong cookie is named as that, by every `node/connect`. Neither writes terminal codes any more unless it took the terminal.

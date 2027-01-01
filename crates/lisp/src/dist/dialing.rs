@@ -105,14 +105,27 @@ impl Drop for ProgramDial {
 
 /// Dial `addr` and drive the client handshake.
 pub(super) fn dial_and_greet(addr: &str) -> io::Result<(Stream, handshake::Authenticated)> {
-    let mut stream = dial(addr)?;
+    let mut stream = dial(addr).map_err(|error| match addr.strip_prefix("unix:") {
+        // A bare name is a socket file here: a missing one is a node that is not running.
+        Some(path) if error.kind() == io::ErrorKind::NotFound => io::Error::new(
+            io::ErrorKind::NotFound,
+            format!("no node of that name runs on this machine (no socket at {path})"),
+        ),
+        _ => error,
+    })?;
     stream.set_read_timeout(Some(HANDSHAKE_TIMEOUT))?;
     // Deadlined like the accept side: a malicious or wedged *listener* can
     // trickle at a dialer just as easily, and this call is made from a scheduler
     // worker, so an unbounded hold here wedges a worker rather than a slot.
     let authenticated = {
         let mut guarded = Deadline::new(&mut stream, HANDSHAKE_DEADLINE);
-        handshake(&mut guarded, Role::Initiator)?
+        handshake(&mut guarded, Role::Initiator).map_err(|error| match error.kind() {
+            io::ErrorKind::UnexpectedEof => io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the other end closed the link during the handshake (is it a Brood node?)",
+            ),
+            _ => error,
+        })?
     };
     Ok((stream, authenticated))
 }

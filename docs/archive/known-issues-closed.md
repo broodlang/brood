@@ -16,6 +16,25 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-505 — ✅ FIXED 2027-01-01. `nest observe --connect` and `nest attach` left a trace for a node out of reach, and wrote terminal codes they had no reason to
+
+Found by running both at a pseudo-terminal. The comments beside both calls promised "a clean
+error" for a bad host or a wrong cookie; nothing made one, and no test ran either command past
+the check for a terminal.
+
+- **A node that cannot be reached** ended in a trace of `node/connect`. `over-link`
+  (`std/tool/nest.blsp`) turns what the link refuses with into one line and exit 1; any other
+  error keeps its trace.
+- **A wrong cookie** read `failed to fill whole buffer`: the responder closes the link without
+  an answer, by design, and the dialer reported the read. `handshake.rs` now names the cookie
+  when the link ends where the answer to our proof was due; an earlier end asks whether the
+  other side is a Brood node, and a bare name with no socket says no such node runs here. Every
+  caller of `node/connect` gets these, `nest deploy` too.
+- **`--help`, a refusal and a clean exit** wrote the codes that leave a full-screen view,
+  because `FullTermGuard` always did. It now does nothing unless the terminal was left raw.
+
+Guard: `crates/nest/tests/link_commands.rs`, each part sabotaged.
+
 ## KI-504 — a deploy of several files left a new name unbound, and the program died ✅ fixed 2027-01-01
 
 **Symptom.** Add a function to one file, call it by its bare name from another that has `(:use …)` of the first, and `nest deploy` both. It said "2 file(s) loaded",

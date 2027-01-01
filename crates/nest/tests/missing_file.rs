@@ -39,7 +39,10 @@ fn every_file_taking_subcommand_reports_a_missing_file_the_same_way() {
         let (out, ok) = nest(&proj.path, &[command, "nosuchfile.blsp"]);
         assert!(!ok, "{command} should fail on a missing file:\n{out}");
         assert!(
-            out.starts_with(&format!("nest {command}: cannot read nosuchfile.blsp")),
+            // a line, not the first: a first run after a build says it made the image
+            out.lines()
+                .any(|line| line
+                    .starts_with(&format!("nest {command}: cannot read nosuchfile.blsp"))),
             "{command} should report the missing file at the CLI boundary, got:\n{out}"
         );
         // The tell-tale of the old behaviour: an internal function name or a Brood

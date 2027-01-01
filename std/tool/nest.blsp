@@ -1389,6 +1389,28 @@ so a matching local setup needs no flag."
   (let (env (os/env "BROOD_COOKIE"))
     (or flag (if (and env (not (= env ""))) env nil))))
 
+;; What a link refuses with is the caller's to mend (a node that is not running, another
+;; cookie), so it is one line. Anything else is a fault and keeps its trace.
+(defn- link-refusal? (error)
+  (or (= (:file error) "std/node.blsp")
+    (and (= (:file error) "std/editor/attach.blsp") (= (:kind error) :error))))
+
+(defn- over-link (cmd spec session)
+  "Run the 0-arg `session`, which links to the node `spec`; the exit code."
+  (try
+    (do (session) 0)
+    (catch error
+      (if (link-refusal? error)
+        (do
+          (eputs "nest "
+            cmd
+            ": cannot reach "
+            spec
+            ": "
+            (string/replace (error-message error) "%node-connect: " ""))
+          1)
+        (throw error)))))
+
 (defn- run-deploy (options)
   (let (root (project/find-root (file/cwd)))
     (if (and (require-project "deploy" nil) root)
@@ -1403,10 +1425,7 @@ so a matching local setup needs no flag."
       (not (require-terminal "observe")) 2
       ;; Remote attach: `observe-connect` dials the peer BEFORE taking the terminal, so a bad
       ;; host or wrong cookie is a clean error with the screen never entered.
-      connect
-        (do
-          (if cookie (observer/observe-connect connect cookie) (observer/observe-connect connect))
-          0)
+      connect (over-link "observe" connect (fn () (observer/observe-connect connect cookie)))
       else
         (do
           ;; `--cookie` only authenticates a link, and the local demo makes none — say so
@@ -1460,13 +1479,10 @@ so a matching local setup needs no flag."
       ;; A window needs no terminal: the frontend is its own process, and the app it
       ;; attaches to tells it what kind of window it wants (`[:window …]`, ADR-374).
       (get (get options :flags) "--gui")
-        (do
-          (editor/attach/attach-display spec
-            (editor/frontend/gui-display {:title (str "brood — " spec)})
-            cookie)
-          0)
+        (let (display (editor/frontend/gui-display {:title (str "brood — " spec)}))
+          (over-link "attach" spec (fn () (editor/attach/attach-display spec display cookie))))
       (require-terminal "attach")
-        (do (if cookie (editor/attach/attach spec cookie) (editor/attach/attach spec)) 0)
+        (over-link "attach" spec (fn () (editor/attach/attach spec cookie)))
       else 2)))
 
 ;; ── entry points ─────────────────────────────────────────────────────────────────────

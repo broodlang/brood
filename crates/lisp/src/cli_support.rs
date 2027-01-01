@@ -919,12 +919,13 @@ pub fn eval_file(interp: &mut Interp, path: &str, src: &str) -> Result<(), LispE
 /// normal teardown; this fires on an unwind so a crash never leaves the
 /// terminal in raw mode / the alternate screen. (`std::process::exit` skips
 /// Drop, so callers scope the guard so it drops *before* reporting an error and
-/// exiting.) Restores escape sequences too — see [`RawTermGuard`] for the
-/// inline-REPL variant that deliberately doesn't.
+/// exiting.) Does nothing when the terminal was not left raw: a `--help`, a refusal and a
+/// UI that has already left write no escapes. Restores escape sequences too — see
+/// [`RawTermGuard`] for the inline-REPL variant that deliberately doesn't.
 pub struct FullTermGuard;
 impl Drop for FullTermGuard {
     fn drop(&mut self) {
-        crate::builtins::restore_terminal();
+        crate::builtins::restore_terminal_on_exit();
     }
 }
 
@@ -934,7 +935,7 @@ impl Drop for FullTermGuard {
 /// the normal teardown.
 ///
 /// The single deliberate divergence between the two guards is this one call —
-/// `restore_raw` (no escapes) vs `FullTermGuard`'s `restore_terminal` (full
+/// `restore_raw` (no escapes) vs `FullTermGuard`'s `restore_terminal_on_exit` (full
 /// teardown). The REPL must not emit alternate-screen / cursor escapes onto a
 /// pipe; a full-screen app must.
 pub struct RawTermGuard;
