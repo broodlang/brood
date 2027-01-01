@@ -1,0 +1,45 @@
+;;; `(< a b c)` and its like at three arguments: a clause of their own that makes no list. They
+;;; must answer as the chain over a list of the same three does, NaN included, and raise where,
+;;; and only where, it does: the second pair is not looked at once the first is out of order.
+
+(defmodule three-compared-test (:use test))
+
+(def- tc-not-a-number (- (* 1.0e308 10.0) (* 1.0e308 10.0)))
+(def- tc-values [-1 0 1 2 1.0 1.5 -0.0 1/2 tc-not-a-number])
+
+;; the chain itself, as four and more arguments go by it
+(defn- tc-chain (compare values)
+  (if (empty? (rest values))
+    true
+    (if (compare (first values) (first (rest values))) (tc-chain compare (rest values)) false)))
+
+(defn- tc-raises? (thunk) (try (do (thunk) false) (catch _ true)))
+
+(describe "three numbers compared at once"
+  (test "answer as pair after pair does"
+    (doseq (a tc-values)
+      (doseq (b tc-values)
+        (doseq (c tc-values)
+          (let (three (list a b c))
+            (assert= (tc-chain (fn (x y) (< x y)) three) (< a b c))
+            (assert= (tc-chain (fn (x y) (> x y)) three) (> a b c))
+            (assert= (tc-chain (fn (x y) (not (< y x))) three) (<= a b c))
+            (assert= (tc-chain (fn (x y) (not (< x y))) three) (>= a b c))
+            (assert= (tc-chain (fn (x y) (= x y)) three) (= a b c)))))))
+
+  (test "answer the same called by their names and handed over"
+    (assert= [true false true true false]
+      (into []
+        (seq/mapv [[< 1 2 3] [> 1 2 3] [<= 1 1 2] [>= 2 2 1] [= 1 1 2]]
+          (fn ([compare a b c]) (compare a b c)))))
+    (assert= true (apply < [1 2 3]))
+    (assert= true (= [1 [2]] [1 [2]] [1 [2]])))
+
+  (test "raise for what has no order, and only once they come to it"
+    (assert (tc-raises? (fn () (< 1 2 "three"))))
+    (assert (tc-raises? (fn () (<= "one" 2 3))))
+    (assert= false (< 2 1 "three"))
+    (assert= false (>= 1 2 "three")))
+
+  (test "four go on as they did"
+    (assert= [true false true] [(< 1 2 3 4) (< 1 2 4 3) (<= 1 1 1 1)])))
