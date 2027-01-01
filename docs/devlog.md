@@ -5956,3 +5956,5 @@ passed over, as editors add their own.
 **2027-01-01: an HTTP answer that stops short is a failure (KI-506).** `http/request`, `fetch` and `post` gave it as a whole response. They decode a chunked body now too. `nest update-brood --dir` installs even when the running Brood is the latest, makes a missing directory, and says before the download when it cannot write there.
 
 **2027-01-01: the one-shot HTTP client speaks HTTP/1.1 (KI-507).** GitHub cuts some answers to an HTTP/1.0 request short without a word. `Host` carries the port, and both clients pass over interim answers.
+
+**2027-01-01: a deep recursion of plain integers ends on one core (KI-508).** The compiler thread's own map answered a function that had left the register worker with that worker. Found by running the `brood` command by hand; twice as fast on many cores as well.

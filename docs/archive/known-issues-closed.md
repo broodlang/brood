@@ -16,6 +16,27 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-508 — ✅ FIXED 2027-01-01. A deep recursion of plain integers never ended on one core
+
+**Symptom.** `(defn f (n) (+ 1 (f n))) (f 1)` hung for a minute, once, on a loaded machine, and then
+gave its `recursion too deep` in a second 160 times in a row. Pinned to one core
+(`taskset -c 0 brood f.blsp`) it never ended, at one core's full load and about 1 MB more a second;
+nor did a finite recursion of 2 000 000 levels.
+
+**Cause.** A recursion of plain integers compiles to the register worker, which recurses on the native
+stack. At its end the function is sent to the boxed path for good (`depth_bail_to_boxed`): its code is
+dropped and it is queued again. The compiler thread keeps a map of what it has lowered, so that copies
+of one function are compiled once, and answered from it, with the worker. The entry came back 3 887
+times in 18 s, each one dive to the end of the native stack for one level more. The shared cache and
+`jit_compile_now` both ask `may_adopt_shared_code` first; this map had a key that told apart every
+other reason to lower again, and not this one. With a core for the compiler the interpreter went on
+meanwhile, mostly far enough; on one core the answer was always there first.
+
+**Fix.** The map's key holds it too (bit 36). On twelve cores the 2 000 000 levels take 0.27 s, from 0.54 s.
+
+**Guard.** `crates/cli/tests/deep_recursion_one_core.rs` pins the program to one core; without the bit it
+runs into its limit.
+
 ## KI-507 — ✅ FIXED 2027-01-01. `http/fetch` of GitHub's API now and then returned part of the answer, as a whole one
 
 `nest update-brood --check` failed twice in an hour on an answer that was no JSON, and forty times

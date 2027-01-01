@@ -461,7 +461,10 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
             // `arith_dispatch_feedback`, bits 32 and 33, above the slot mask): a
             // re-lowering the arm asked for after deopts must not be answered with the
             // code it is replacing — the first version of that feedback re-installed the
-            // same pointer from here and `json/emit` went on deopting.
+            // same pointer from here and `json/emit` went on deopting. And on whether a depth
+            // bail sent the function to the boxed path (bit 36): answered with the register
+            // worker it had just left, a deep recursion dived to the end of the native stack
+            // and back for every level it went down (KI-508).
             let mut published: std::collections::HashMap<(u64, (u64, u16), u64), (usize, u64)> =
                 std::collections::HashMap::new();
             // The inlined-upgrade counterpart (the deferred queue has the same
@@ -592,7 +595,8 @@ pub(crate) static JIT_COMPILER: std::sync::LazyLock<JitCompiler> = std::sync::La
                     | (u64::from(
                         arm.jit_untyped_globals
                             .load(std::sync::atomic::Ordering::Relaxed),
-                    ) << 35);
+                    ) << 35)
+                    | (u64::from(!ActiveBackend::may_adopt_shared_code(arm)) << 36);
                 // As it stood when the arm was queued, which is what its stamp says.
                 let queued_at = arm
                     .compile_relocations
