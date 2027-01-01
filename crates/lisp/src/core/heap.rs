@@ -3079,7 +3079,14 @@ impl Heap {
         self.pair(id).1
     }
     region_ref!(vector, VecId, vectors, [Value], "runtime vector handle");
-    region_ref!(map_node, MapId, maps, MapNode, "runtime map node");
+    region_ref!(
+        #[inline]
+        map_node,
+        MapId,
+        maps,
+        MapNode,
+        "runtime map node"
+    );
 
     /// Resolve a closure handle to its `&Closure`. Hand-written (not via
     /// `region_ref!`) because the RUNTIME slab wraps each entry in a `OnceLock`

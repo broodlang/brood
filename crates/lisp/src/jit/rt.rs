@@ -1208,6 +1208,37 @@ pub unsafe extern "C" fn brood_rt_map_get(
     }
 }
 
+/// [`brood_rt_map_get`] for a key that is a keyword written in the source: `name` is its id and
+/// `hash` its `Heap::hash_keyword`, both constants of the native code, so neither the key's
+/// three words nor its hash are worked out at the call. Same statuses, same answers.
+///
+/// # Safety
+/// `heap`/`out` live; the collection's words are bytes the JIT read out of a real `Value`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn brood_rt_map_get_named(
+    heap: *mut Heap,
+    out: *mut crate::core::value::Value,
+    m0: i64,
+    m1: i64,
+    m2: i64,
+    name: i64,
+    hash: i64,
+) -> i64 {
+    // SAFETY: contracts heap, out and words; a CHAMP probe allocates nothing.
+    unsafe {
+        let heap = &*heap;
+        let collection = words_to_val(m0, m1, m2);
+        match heap.map_get_named_inline(collection, name as crate::core::value::Symbol, hash as u64)
+        {
+            Some(value) => {
+                *out = value;
+                status::DONE
+            }
+            None => status::DEOPT,
+        }
+    }
+}
+
 /// `(%set-has? s x)` from native code (`PrimOp::SetHas`): `Heap::set_has_inline`, so the VM
 /// and native code answer alike. 0 with the bool in `*out`; 1 for a receiver that is not a
 /// set, which deopts so the VM's native raises its type error.

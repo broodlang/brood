@@ -406,13 +406,22 @@ impl Heap {
                 return Self::mix64(crate::core::value::symbol_hash(s) ^ 0x2F72_B4C1_0E33_9A57);
             }
             ValueRef::Keyword(s) => {
-                return Self::mix64(crate::core::value::symbol_hash(s) ^ 0x8E1B_6A93_C705_D2F1);
+                return Self::hash_keyword(s);
             }
             _ => {}
         }
         let mut h = StructureHasher::new();
         self.hash_value_into(v, &mut h);
         h.finish()
+    }
+
+    /// The structural hash of a keyword, heap-free: the exact value
+    /// [`hash_value`](Self::hash_value) computes for `Value::Keyword`, which delegates here.
+    /// By the spelling alone, so it is the same for as long as the process lives, and native
+    /// code carries it as a constant beside a key written in the source.
+    #[inline]
+    pub fn hash_keyword(name: crate::core::value::Symbol) -> u64 {
+        Self::mix64(crate::core::value::symbol_hash(name) ^ 0x8E1B_6A93_C705_D2F1)
     }
 
     /// The structural hash of an `Int`, heap-free — the exact value

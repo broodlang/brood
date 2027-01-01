@@ -1035,7 +1035,10 @@ pub(super) fn emit_prim2(
         // not answer — deopts, and the VM re-runs the real function, which owns them.
         let collection = read_words(b, aa_op, frame);
         let key = read_words(b, bb_op, frame);
-        stack.push(table_prim(b, probe, collection, key, frame, funcs));
+        stack.push(match op {
+            PrimOp::MapGet => super::emit::map_get(b, collection, key, frame, funcs),
+            _ => table_prim(b, probe, collection, key, frame, funcs),
+        });
     } else if matches!(op, PrimOp::VectorRef) {
         // `(vector-ref v i)` / inlined `(nth v i)`: map is `[0,1]`, so source 0 (`aa`)
         // is the vector, source 1 (`bb`) the index.
@@ -1194,7 +1197,10 @@ pub(super) fn emit_prim2_slot_slot(
         // `(get slot_a slot_b)`, `(%set-has? slot_a slot_b)` — the slot/slot twin above.
         let collection = read_words(b, Op::Slot(slot_a), frame);
         let key = read_words(b, Op::Slot(slot_b), frame);
-        stack.push(table_prim(b, probe, collection, key, frame, funcs));
+        stack.push(match op {
+            PrimOp::MapGet => super::emit::map_get(b, collection, key, frame, funcs),
+            _ => table_prim(b, probe, collection, key, frame, funcs),
+        });
     } else if matches!(op, PrimOp::VectorRef) {
         // `(nth slot_a slot_b)`: source 0 = vector slot, source 1 = index slot (map `[0,1]`).
         if let Some(&(ptr, vlen)) = hoisted.get(&slot_a) {

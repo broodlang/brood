@@ -110,9 +110,9 @@ impl MapNode {
     }
 }
 
-/// Bits of hash consumed per trie level. 4 → 16-way branching. Module-
-/// private — callers should pull values via [`slot_at`] / [`MAX_DEPTH`].
-const BITS_PER_LEVEL: u32 = 4;
+/// Bits of hash consumed per trie level. 4 → 16-way branching. A caller that walks by
+/// depth pulls values via [`slot_at`] / [`MAX_DEPTH`]; one that loops shifts by this.
+pub const BITS_PER_LEVEL: u32 = 4;
 
 /// Number of levels before the hash is exhausted (64 bits / 4 bits per level).
 /// At this depth the trie spawns a [collision leaf](MapNode) instead of

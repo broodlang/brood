@@ -28,8 +28,41 @@ impl Heap {
     /// The value `key` maps to, by structural equality, or `None` if absent.
     /// O(log₁₆ N) — one 4-bit hash slice + one bitmap test per trie level.
     pub fn map_get(&self, id: MapId, key: Value) -> Option<Value> {
+        if let Value::Keyword(name) = key {
+            return self.map_get_named(id, name, Self::hash_keyword(name));
+        }
         let hash = self.hash_value(key);
         self.champ_get(id, key, hash, 0)
+    }
+
+    /// [`map_get`](Self::map_get) for a keyword key whose [`hash_keyword`](Self::hash_keyword)
+    /// is already known. A keyword equals only the keyword of the same id, so each entry is
+    /// one comparison of two integers, and the walk is a loop over the trie's levels.
+    #[inline]
+    pub fn map_get_named(&self, id: MapId, name: Symbol, hash: u64) -> Option<Value> {
+        let is_named = |key: &Value| matches!(key, Value::Keyword(own) if *own == name);
+        let mut node = self.map_node(id);
+        let mut rest = hash;
+        loop {
+            if node.is_collision {
+                return node
+                    .data
+                    .iter()
+                    .find(|(key, _)| is_named(key))
+                    .map(|(_, value)| *value);
+            }
+            let slot = map_champ::slot_at(rest, 0);
+            let bit = map_champ::slot_mask(slot);
+            if node.data_map & bit != 0 {
+                let (key, value) = &node.data[map_champ::rank(node.data_map, slot)];
+                return is_named(key).then_some(*value);
+            }
+            if node.node_map & bit == 0 {
+                return None;
+            }
+            node = self.map_node(node.children[map_champ::rank(node.node_map, slot)]);
+            rest >>= map_champ::BITS_PER_LEVEL;
+        }
     }
 
     fn champ_get(&self, id: MapId, key: Value, hash: u64, depth: u32) -> Option<Value> {
