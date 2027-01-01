@@ -66,7 +66,7 @@ answer is not here, because the agent already has those.
 | `node`        | `{}`                        | `{node, workers, peak-threads, spawned, process-count, mem-bytes, mem-peak, peers}` | Runtime-wide stats — the observer's header; "is the runtime healthy/busy?" |
 | `vitals`      | `{}`                        | `{gc, sched, vm, processes, metrics}`  | The unified snapshot behind one call (`telemetry/runtime-snapshot`); the point-in-time companion to `watch-runtime` |
 | `watch-runtime`| `{ms?, filter?}`           | `{events: [{kind, pid, detail}], count, ms}` | Watch the kernel runtime-event **stream** for `ms` (default 500, capped 5000) — GC pauses (`:gc`), spawn/exit churn (`:spawn`/`:exit`), JIT deopts (`:deopt`) — a *trace*, not a snapshot. `filter` selects kinds (e.g. `{gc: true, exit: true}`). |
-| `callers`     | `{name}`                    | `{references: [{file, line, col}]}`    | Cross-file find-references — the *use* sites of a global (complements `lookup`'s def site) |
+| `callers`     | `{name}`                    | `{references: [{file, line, col}]}`    | Cross-file find-references — the *use* sites of a global (complements `lookup`'s def site). `mod/name` is that module's own in every spelling, bare uses included; a bare name is every module's so called |
 | `apropos`     | `{pattern}`                 | `{matches: [name]}`                    | Discover globals by name substring — answer "does X exist?" without guessing names |
 | `all-globals` | `{}`                        | `{globals: [name]}`                    | The full name list of the live image (prelude + project) |
 | `doc-search`  | `{query}`                   | `{results: [{name, doc}]}`             | Find a capability by *behaviour* — searches docstrings, not names |

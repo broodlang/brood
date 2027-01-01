@@ -197,6 +197,67 @@ fn a_line_that_is_not_text_is_answered_and_the_session_goes_on() {
     assert_eq!(reply(&session, 1)["result"], json!({}));
 }
 
+/// `callers` is asked before a function is changed or removed: a use it leaves out breaks.
+/// Each spelling of the name finds every use, and another module's function of that name has
+/// only its own.
+#[test]
+fn callers_finds_every_spelling_and_only_that_modules() {
+    let directory = project(
+        "callers",
+        &[
+            (
+                "src/shapes.blsp",
+                "(defmodule shapes)\n(defn area (wide high) (* wide high))\n(defn square (side) (area side side))\n",
+            ),
+            (
+                "src/land.blsp",
+                "(defmodule land)\n(defn area (plots) plots)\n(defn farm () (area 3))\n",
+            ),
+            (
+                "src/user.blsp",
+                "(defmodule user (:use shapes))\n(defn both () (area 1 2))\n(defn full () (shapes/area 3 4))\n(defn other () (land/area 5))\n",
+            ),
+        ],
+    );
+    let names = [
+        "shapes/area",
+        "mcpdemo/shapes/area",
+        "land/area",
+        "area",
+        "shapes/nothing",
+    ];
+    let calls: Vec<Json> = names
+        .iter()
+        .zip(1..)
+        .map(|(name, id)| call(id, "callers", json!({ "name": name })))
+        .collect();
+    let session = serve(&directory.path, &calls);
+    let found = |id: i64| {
+        let body = tool_body(&session, id);
+        let mut found: Vec<String> = body["references"]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+            .iter()
+            .map(|at| {
+                let file = Path::new(at["file"].as_str().unwrap());
+                let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+                format!("{stem}:{}:{}", at["line"], at["col"])
+            })
+            .collect();
+        found.sort();
+        found
+    };
+    let shapes = ["shapes:2:7", "shapes:3:22", "user:2:16", "user:3:16"];
+    let land = ["land:2:7", "land:3:16", "user:4:17"];
+    assert_eq!(found(1), shapes);
+    assert_eq!(found(2), shapes);
+    assert_eq!(found(3), land);
+    let mut all = [&shapes[..], &land[..]].concat();
+    all.sort_unstable();
+    assert_eq!(found(4), all);
+    assert!(found(5).is_empty());
+}
+
 #[test]
 fn end_of_input_ends_the_session_cleanly() {
     let directory = project("eof", &[]);

@@ -536,22 +536,52 @@ complementing the point-in-time `processes`/`node` snapshots.
       ; [] (not nil) when empty
       {:events events :count (count events) :ms ms})))
 
+(defn- callers-in (name texts)
+  ;; the function from a file's text to its references to `name`, as `[line col]`, given the
+  ;; project's `texts`
+  (let (own (when project/*name* (str project/*name* "/"))
+        inner (when (and own (string/starts-with? name own))
+                (string/substring name (count own)))
+        ;; `proj/module/name` is how the image spells it, and `module/name` the source
+        named (if (and inner (includes? inner "/")) inner name)
+        cut (string/last-index-of named "/"))
+    (if (and cut (> cut 0))
+      (fn (text)
+        (codemod/global-references text
+          (string/substring named 0 cut)
+          (string/substring named (inc cut))
+          project/*name*))
+      (let (modules (seq/distinct (seq/keep texts
+                                    (fn (text)
+                                      (when (codemod/defines? text named)
+                                        (codemod/module-name text))))))
+        (fn (text)
+          (sort (seq/distinct (append (reflect/references-in-source named text)
+                                (mapcat modules
+                                  (fn (module)
+                                    (codemod/global-references text module named project/*name*)))))))))))
+
 (defn callers-tool (args)
   "`callers` — every reference to the global `:name` across the project's source
 and test files, as `{:references [{:file :line :col} ...]}` (1-based line/col).
-A global is one binding everywhere, so this is the union over every project file;
-locals that merely share the spelling are excluded. Source-occurrence based (ADR-031) — references
+`module/name` is that module's own, in each spelling a file may reach it by: bare where
+the file `:use`s the module, qualified anywhere ([[codemod/global-references]]). A bare `name` is
+everything so called, every module's that defines it included. Locals that merely share the
+spelling are excluded. Source-occurrence based (ADR-031) — references
 synthesised by macros aren't included. Complements `lookup` (which gives the
 *definition* site): this gives the *use* sites.
 
     (mcp/callers-tool {:name \"app/parse\"})   ;~> {:references [{:file \"src/app.blsp\" :line 40 :col 7} …]}"
   (let (name (string-arg args :name "callers"))
-    {:references (mapcat (project-check/all-files project/*root*)
-                   (fn (f)
-                     (try
-                       (map (reflect/references-in-source name (file/slurp f))
-                         (fn (lc) {:file f :line (first lc) :col (second lc)}))
-                       (catch _ nil))))}))
+    (let (texts (seq/keep (project-check/all-files project/*root*)
+                  (fn (file)
+                    ;; check-allow :discarded-catch — a file that is gone has no callers in it
+                    (check-allow :discarded-catch (try [file (file/slurp file)] (catch _ nil)))))
+          references (callers-in name (map texts second)))
+      {:references (mapcat texts
+                     (fn ([file text])
+                       (map (references text)
+                         (fn ([line col]) {:file file :line line :col col}))))})))
 
 (defn apropos-tool (args)
   "`apropos` — discover globals whose name contains a pattern. Returns
@@ -848,8 +878,8 @@ serves in its place, re-reading it on every fetch, so a `def` takes effect on th
       []
       watch-runtime-tool)
     (tool "callers"
-      "Find every reference to a global name across the project's source and test files (cross-file find-references). Returns {:references [{:file :line :col} ...]}. Complements `lookup`, which gives the definition site."
-      {:name (string-of "The global name to find references to (no leading quote)")}
+      "Find every reference to a global name across the project's source and test files (cross-file find-references). `mod/name` is that module's, bare uses included; a bare name is every module's so called. Returns {:references [{:file :line :col} ...]}. Complements `lookup`, which gives the definition site."
+      {:name (string-of "The global to find references to, best as `mod/name` (no leading quote)")}
       ["name"]
       callers-tool)
     (tool "apropos"

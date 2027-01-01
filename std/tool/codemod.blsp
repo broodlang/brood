@@ -664,6 +664,12 @@ everything else byte for byte."
     (seq/keep (node-payload (reflect/parse-source text))
       (fn (node) (let (form (defining-form node)) (when form (second form)))))))
 
+(defn defines? (text name)
+  "Whether `text` defines `name` at its top level, privately or not.
+
+    (codemod/defines? \"(defmodule a)\\n(defn- old (x) x)\" \"old\")   ;=> true"
+  (contains? (top-level-names text) name))
+
 (defn- private-head? (head) (string/ends-with? head "-"))
 
 (defn module-name (text)
@@ -1241,6 +1247,26 @@ then).
         (not (contains? (top-level-names text) name))
         (or (nil? listed) (includes? listed name))))))
 
+(defn- qualifiers-in (text module project-name)
+  ;; what `text` may write in front of one of `module`'s names: the module, the alias it gives
+  ;; it, and the module under the project's name
+  (let (short (regex/find text
+                (str "\\(:alias\\s+" (regex/escape module) "\\s+:as\\s+([^\\s)]+)")))
+    (append [module]
+      (if short [(:text (first (:groups short)))] [])
+      (if project-name [(str project-name "/" module)] []))))
+
+(defn global-references (text module name &optional project-name)
+  "Where `text` reads module `module`'s global `name`, as sorted `[line col]` pairs (1-based): a
+bare `name` where that means this one (`text` is the module, or `:use`s it), and `module/name`, an
+alias's or `project-name/module/name` anywhere. A local spelled the same is not one.
+
+    (codemod/global-references \"(defmodule b (:use a))\\n(old 1)\\n(a/old 2)\" \"a\" \"old\")   ;=> ([2 2] [3 2])"
+  (let (qualified (map (qualifiers-in text module project-name)
+                    (fn (qualifier) (str qualifier "/" name)))
+        spellings (if (bare-reach? text module name) (cons name qualified) qualified))
+    (sort (mapcat spellings (fn (spelling) (reflect/references-in-source spelling text))))))
+
 (defn- rename-conflict (text module old new)
   "Why `module`'s global `old` cannot be called `new` in `text`, as words to follow the file's
 name, or nil. After any of these the two names could not be told apart again."
@@ -1267,13 +1293,8 @@ is left alone.
 
     (codemod/rename-global-text \"(defmodule a)\\n(defn old (x) x)\\n(defn f (old) (old 1))\" \"a\" \"old\" \"new\")   ;=> \"(defmodule a)\\n(defn new (x) x)\\n(defn f (old) (old 1))\"
     (codemod/rename-global-text \"(defmodule b (:use a :only [old]))\\n(old 1) 'a/old\" \"a\" \"old\" \"new\")   ;=> \"(defmodule b (:use a :only [new]))\\n(new 1) 'a/new\""
-  (let (escaped (regex/escape module)
-        bare? (bare-reach? text module old)
-        short (regex/find text (str "\\(:alias\\s+" escaped "\\s+:as\\s+([^\\s)]+)"))
-        qualifiers (append [module]
-                     (if short [(:text (first (:groups short)))] [])
-                     (if project-name [(str project-name "/" module)] []))
-        renames (fold qualifiers
+  (let (bare? (bare-reach? text module old)
+        renames (fold (qualifiers-in text module project-name)
                   {}
                   (fn (acc qualifier) (assoc acc (str qualifier "/" old) (str qualifier "/" new))))
         rewritten (rewrite-references text

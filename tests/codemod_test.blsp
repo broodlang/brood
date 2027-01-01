@@ -380,6 +380,22 @@
     (assert= (rename-module-text "(defmodule u (:alias a/basin)) (basin/d 1)" "a/basin" "a/sink")
       "(defmodule u (:alias a/sink :as basin)) (basin/d 1)")))
 
+(describe "global-references — a module's global, in each spelling a file has for it"
+  (test "the module itself, and a file that uses it: bare and qualified, no local"
+    (assert= (global-references "(defmodule a)\n(defn old (x) x)\n(defn f (old) (old 1))\n(old 2)"
+               "a" "old")
+      (list [2 7] [4 2]))
+    (assert= (global-references "(defmodule b (:use a))\n(old 1) (a/old 2) (p/a/old 3)"
+               "a" "old" "p")
+      (list [2 2] [2 10] [2 20])))
+  (test "a file that means another by the bare name has only the qualified ones"
+    (assert= (global-references "(defmodule b (:use c))\n(old 1) (a/old 2)" "a" "old")
+      (list [2 10]))
+    (assert= (global-references "(defmodule b (:use a))\n(defn old (x) x)\n(old 1) (a/old 2)"
+               "a" "old")
+      (list [3 10]))
+    (assert= (global-references "(defmodule b (:use a :only [other]))\n(old 1)" "a" "old") nil)))
+
 (describe "rename-global-text — a module's global, by its qualified name"
   (test "the module's own definition and references, never a local spelled the same"
     (assert= (rename-global-text "(defmodule a)\n(defn old (x) x)\n(defn f (old) (old 1))\n(defn g () (old 2) 'old)"

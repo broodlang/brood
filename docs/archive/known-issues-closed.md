@@ -16,6 +16,22 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-512 — ✅ FIXED 2027-01-01. `nest mcp`'s `callers` left uses out
+
+**Symptom.** With `area` defined in `shapes` and used bare there and in files that `:use` it, `callers` of
+`shapes/area` answered with one reference, the one call written `shapes/area`. `callers` of `area` had the
+bare ones and not that one, and those of any other module's `area` among them.
+
+**Cause.** The tool looked for the spelling it was given in every file, from before names belonged to
+modules. Rename has the rule for what a name means in a file (`bare-reach?`, the alias, the project's own
+name in front), and the tool did not ask it. KI-510 was the same in the language server.
+
+**Fix.** `codemod/global-references` is that rule as a question, and `callers` maps it over the project.
+A bare name, which does not say whose, is every module's so called: too many rather than too few.
+
+**Guard.** `callers_finds_every_spelling_and_only_that_modules` in `crates/nest/tests/mcp.rs`, and
+`global-references` in `tests/codemod_test.blsp`.
+
 ## KI-511 — ✅ FIXED 2027-01-01. `nest mcp` left an agent waiting for good
 
 **Symptom.** Found by sending `nest mcp` requests by hand:
