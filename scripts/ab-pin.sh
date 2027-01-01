@@ -59,6 +59,7 @@ else
   [ -f "$ROOT/config.mk" ] && cp "$ROOT/config.mk" "$wt/config.mk"
   overrides=()
   grep -q '^stdimage *=' "$wt/crates/lisp/Cargo.toml" || overrides+=(WITH_STDIMAGE=0)
+  grep -q '^image-compression *=' "$wt/crates/lisp/Cargo.toml" || overrides+=(WITH_IMAGE_COMPRESSION=0)
   make -f "$ROOT/Makefile" -C "$wt" "${overrides[@]}" release-brood >/dev/null 2>&1 || { echo "ab-pin: baseline build failed" >&2; exit 1; }
   built="$wt/target/release-fast/brood"
   [ -x "$built" ] || { echo "ab-pin: no binary at $built" >&2; exit 1; }

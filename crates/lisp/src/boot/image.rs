@@ -37,6 +37,8 @@
 //! fell back to inferring from the body — `expects int` became `expects number | map`. Weaker
 //! advice with no error. They ride in the root section, which is always materialised.
 
+mod packed;
+
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 use crate::builtins::args::{arg, expect_string};
@@ -128,7 +130,13 @@ pub(crate) fn register(primitives: &mut crate::builtins::Primitives) {
 /// under the bare name, where nothing looks for them any more: every alias in it would read as
 /// an unknown type. The bump makes such an image stale instead.
 /// v14 adds `KIND_FOREIGN_SIG` (KI-424). A v13 reader would decode its declarer as the value.
-const MAGIC: &[u8] = b"brood-image-v14\n";
+/// v15 stores a section plain or packed (`packed`, ADR-1041): its entry count, then its form. A
+/// build without the `image-compression` feature writes and reads the plain form alone, under a
+/// magic of its own, so it takes a packed image for a stale one and never for a broken one.
+#[cfg(feature = "image-compression")]
+const MAGIC: &[u8] = b"brood-image-v15-lz4\n";
+#[cfg(not(feature = "image-compression"))]
+const MAGIC: &[u8] = b"brood-image-v15\n";
 
 /// Entry kinds inside a section.
 const KIND_GLOBAL: u8 = 0;
@@ -578,8 +586,9 @@ pub(crate) fn image_write(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
             &mut tables_seen,
             &mut 0,
         )?;
-        dir.push((name, body.len() as u64, bytes.len() as u32));
-        body.extend_from_slice(&bytes);
+        let offset = body.len();
+        packed::store(&mut body, &bytes);
+        dir.push((name, offset as u64, (body.len() - offset) as u32));
         total += n;
     }
 
@@ -1119,10 +1128,12 @@ pub(crate) fn image_load_section(args: &[Value], _: EnvId, heap: &mut Heap) -> L
         return Ok(Value::Nil);
     };
     let read_us = started.elapsed().as_micros();
-    let mut r = Cursor::new(bytes);
-    let Some(count) = get_u32(&mut r) else {
+    let Some((count, bytes, start)) = packed::open(bytes) else {
         return Ok(Value::Nil);
     };
+    let unpack_us = started.elapsed().as_micros() - read_us;
+    let mut r = Cursor::new(bytes);
+    r.set_position(start);
     let Some(symbols) = read_symbol_table(&mut r) else {
         return Ok(Value::Nil);
     };
@@ -1157,7 +1168,7 @@ pub(crate) fn image_load_section(args: &[Value], _: EnvId, heap: &mut Heap) -> L
     heap.set_current_file(prior_file);
     if trace() {
         eprintln!(
-            "[image-section-total] {} us (read {read_us} us, {len} bytes)",
+            "[image-section-total] {} us (read {read_us} us, {len} bytes, unpack {unpack_us} us)",
             started.elapsed().as_micros()
         );
     }
@@ -1695,6 +1706,52 @@ mod per_runtime_handle_tests {
             "7",
             "the first runtime's section was read from the file the second runtime indexed"
         );
+    }
+}
+
+#[cfg(test)]
+mod large_section_tests {
+    /// A large section is stored packed (ADR-1041), restores as it was, and is copied as it is
+    /// stored by the write a partial rebuild makes: twice, so a copy of a copy is one still.
+    #[test]
+    fn a_large_section_is_stored_small_and_restores_and_copies() {
+        let path = format!("mem:test-large-{}", std::process::id());
+        let mut interp = crate::Interp::new();
+        let out = interp
+            .eval_str(&format!(
+                "(do (def large (into [] (mapcat (range 400) (fn (_) (map (range 1000) (fn (index) (* 0.5 index)))))))
+                     (def small 7)
+                     (def- restore (fn (stamp)
+                       (def large :clobbered)
+                       (def small :clobbered)
+                       (let (index (%image-index {path:?} stamp))
+                         [(%image-load-section {path:?} (first (get index \"m\")) (second (get index \"m\")))
+                          (%image-load-section {path:?} (first (get index \"\")) (second (get index \"\")))
+                          (count large) (nth large 399999) (fold large 0 +) small])))
+                     (def- copied (fn (from to)
+                       (%image-write {path:?} [[\"\" ['small]]
+                         [\"m\" (into [:copy] (get (%image-index {path:?} from) \"m\"))]] to)))
+                     (let (written (%image-write {path:?} [[\"\" ['small]] [\"m\" ['large]]] \"one\")
+                           first-time (restore \"one\")
+                           counts [(copied \"one\" \"two\") (copied \"two\" \"three\")]
+                           again (restore \"three\"))
+                       [(= first-time again) (= [written written] counts) (drop first-time 2)
+                        (second (get (%image-index {path:?} \"three\") \"m\"))]))"
+            ))
+            .expect("write, restore and copy a large section");
+        let out = interp.print(out);
+        let (facts, stored) = out
+            .trim_end_matches(']')
+            .rsplit_once(' ')
+            .expect("four facts");
+        assert_eq!(facts, "[true true (400000 499.5 99900000.0 7)");
+        // Nine bytes a float, tag included.
+        let stored: usize = stored.parse().expect("the stored length");
+        if cfg!(feature = "image-compression") {
+            assert!(stored < 1_000_000, "stored in {stored} bytes");
+        } else {
+            assert!(stored > 3_000_000, "stored in {stored} bytes");
+        }
     }
 }
 

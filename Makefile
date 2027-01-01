@@ -40,6 +40,10 @@ JIT_FEATURES := $(if $(filter-out 0,$(WITH_JIT)),--features brood/jit,)
 # switch on a build that has it.
 WITH_STDIMAGE ?= 1
 STDIMAGE_FEATURES := $(if $(filter-out 0,$(WITH_STDIMAGE)),--features brood/stdimage,)
+# The large parts of a startup image packed (ADR-1041), likewise: `./configure
+# --without-image-compression` keeps them unpacked.
+WITH_IMAGE_COMPRESSION ?= 1
+IMAGE_COMPRESSION_FEATURES := $(if $(filter-out 0,$(WITH_IMAGE_COMPRESSION)),--features brood/image-compression,)
 # tree-sitter (foreign-language editor modes — ruby/elixir, ROADMAP §C). The
 # generic `treesit` mechanism is in `default`, but the language grammars are NOT
 # (the kernel ships no language-specific parser). A product install still wants
@@ -85,14 +89,14 @@ PERF_RUSTFLAGS := $(RUSTFLAGS) -C debug-assertions=off -C overflow-checks=off
 # RUN_FEATURES is the LEAN set: no `dev-tools`, so no `repl`/`test`/`observer`/`mcp`
 # DEV_MODULES. It builds the brood that gets EMBEDDED into nest for `nest release`
 # app bundling (small apps) and that `make ab` measures — both want it lean.
-RUN_FEATURES := --no-default-features $(GUI_FEATURES) $(GUI_GPU_FEATURES) $(AUDIO_FEATURES) $(TS_FEATURES) $(NK_FEATURES) $(JIT_FEATURES) $(STDIMAGE_FEATURES)
+RUN_FEATURES := --no-default-features $(GUI_FEATURES) $(GUI_GPU_FEATURES) $(AUDIO_FEATURES) $(TS_FEATURES) $(NK_FEATURES) $(JIT_FEATURES) $(STDIMAGE_FEATURES) $(IMAGE_COMPRESSION_FEATURES)
 # INSTALL_FEATURES is RUN_FEATURES + `dev-tools`: the set for the brood/nest
 # actually INSTALLED onto your PATH, where the REPL, `nest test`, `nest observe`,
 # and `nest mcp` must work. `make install` builds the lean brood (embed base) AND
 # these dev binaries — the embedded runtime stays lean, the tools you run don't.
 INSTALL_FEATURES := $(RUN_FEATURES) --features brood/dev-tools
 # The language server draws no window; only the two parts `./configure` can leave out vary.
-LSP_FEATURES := --no-default-features $(JIT_FEATURES) $(STDIMAGE_FEATURES)
+LSP_FEATURES := --no-default-features $(JIT_FEATURES) $(STDIMAGE_FEATURES) $(IMAGE_COMPRESSION_FEATURES)
 
 # The binaries `install` copies into $(PREFIX)/bin and `uninstall` removes.
 BINARIES := brood nest brood-lsp

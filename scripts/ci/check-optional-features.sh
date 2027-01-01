@@ -13,7 +13,7 @@ for package in cli nest brood-lsp; do
     echo "check-optional-features: cannot read $package's features from cargo tree" >&2
     exit 2
   }
-  for feature in jit stdimage; do
+  for feature in jit stdimage image-compression; do
     if grep -q "brood feature \"$feature\"" <<<"$features"; then
       echo "check-optional-features: $package has \`$feature\` with no default features" >&2
       failed=1
@@ -23,4 +23,4 @@ done
 [ "$failed" -eq 0 ] || exit 1
 cargo check -p nest --no-default-features
 cargo check -p brood-lsp --no-default-features
-echo "check-optional-features: the JIT and the startup image can be left out of every tool"
+echo "check-optional-features: the JIT, the startup image and its compression can be left out of every tool"

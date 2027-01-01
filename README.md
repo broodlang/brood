@@ -146,11 +146,12 @@ change them. Each `--with-X` has a `--without-X` opposite, and a bare
 |--------|---------|--------|
 | `--prefix=DIR`    | `~/.local`  | Install root — binaries go in `DIR/bin`. |
 | `--with-jit`      | **on**      | Tier-1 native JIT for hot loops. `--without-jit` falls back to the bytecode VM (for unsupported hosts / minimal builds). |
+| `--with-image-compression` | **on** | Keeps the large parts of a project's startup image packed: a third of the disk, and about 0.1 s more at the start of a project whose image is 600 MB. |
 | `--with-gui`      | off         | Native window backend (winit/softbuffer/cosmic-text) for the display layer. |
 | `--with-gui-gpu`  | off         | GPU render target via wgpu: Vulkan, Metal, DX12 (implies `--with-gui`). |
 | `--with-audio`    | off         | The `audio/beep` sound output (via rodio); links `libasound.so.2` on Linux, so it's off by default to keep the build portable. |
 
-So the defaults are: **JIT on; GUI, GPU, and audio off; prefix `~/.local`.** For
+So the defaults are: **JIT and image compression on; GUI, GPU, and audio off; prefix `~/.local`.** For
 example, a desktop build with sound:
 
 ```bash

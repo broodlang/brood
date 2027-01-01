@@ -13,6 +13,7 @@ with_gui_gpu=0
 with_audio=0
 with_jit=1
 with_stdimage=1
+with_image_compression=1
 
 usage() {
 	cat <<'EOF'
@@ -45,6 +46,12 @@ Options:
                     Never consult or write a cache directory — for a read-only or
                     sandboxed deployment, or a machine that should grow no ~2 MB file.
                     The per-run switch is BROOD_NO_STDIMAGE=1; this is the build-time one.
+  --with-image-compression
+                    Pack the large parts of a startup image (ADR-1041). On by default: a
+                    project whose image is 600 MB keeps 200 MB on disk, and its start takes
+                    about 0.1 s longer. A small project's image is left as it is.
+  --without-image-compression
+                    Keep startup images unpacked: the quickest start, the most disk.
   --prefix=DIR      Install root for `make install` (default: $HOME/.local).
                     Binaries go in DIR/bin.
   -h, --help        Show this help and exit.
@@ -66,6 +73,8 @@ for arg in "$@"; do
 	--without-jit) with_jit=0 ;;
 	--with-stdimage) with_stdimage=1 ;;
 	--without-stdimage) with_stdimage=0 ;;
+	--with-image-compression) with_image_compression=1 ;;
+	--without-image-compression) with_image_compression=0 ;;
 	--prefix=*) prefix=${arg#--prefix=} ;;
 	-h | --help)
 		usage
@@ -89,7 +98,8 @@ turned_off=""
 prefix_was=""
 if [ -f config.mk ]; then
 	for pair in "WITH_GUI:$with_gui" "WITH_GUI_GPU:$with_gui_gpu" \
-		"WITH_AUDIO:$with_audio" "WITH_JIT:$with_jit" "WITH_STDIMAGE:$with_stdimage"; do
+		"WITH_AUDIO:$with_audio" "WITH_JIT:$with_jit" "WITH_STDIMAGE:$with_stdimage" \
+		"WITH_IMAGE_COMPRESSION:$with_image_compression"; do
 		key=${pair%%:*}
 		now=${pair#*:}
 		was=$(sed -n "s/^$key *:= *//p" config.mk | head -1)
@@ -111,6 +121,7 @@ WITH_GUI_GPU := $with_gui_gpu
 WITH_AUDIO := $with_audio
 WITH_JIT := $with_jit
 WITH_STDIMAGE := $with_stdimage
+WITH_IMAGE_COMPRESSION := $with_image_compression
 EOF
 
 echo "configure: wrote config.mk"
@@ -120,6 +131,7 @@ echo "  with-gui-gpu = $with_gui_gpu"
 echo "  with-audio  = $with_audio"
 echo "  with-jit    = $with_jit"
 echo "  with-stdimage = $with_stdimage"
+echo "  with-image-compression = $with_image_compression"
 
 if [ -n "$turned_off" ]; then
 	echo

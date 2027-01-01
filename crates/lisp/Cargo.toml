@@ -22,7 +22,7 @@ shuttle-model = []
 # `cargo build`/`cargo test`/rust-analyzer and the shipped `brood`/`nest` binaries.
 # The lean `nest release` bundle and unsupported hosts strip it via
 # `--no-default-features` (then re-add what they need), same as `dev-tools`/`treesit`.
-default = ["dev-tools", "treesit", "jit", "wasm", "native-kernels", "stdimage", "brotli", "checker", "image-formats", "toolchain"]
+default = ["dev-tools", "treesit", "jit", "wasm", "native-kernels", "stdimage", "image-compression", "brotli", "checker", "image-formats", "toolchain"]
 # The stdlib startup image (ADR-256/281), on by default: a `require`d std module
 # materialises its bindings from `~/.cache/brood` instead of re-reading and re-evaluating
 # its source. A feature as well as a runtime switch for the same reason the JIT is both —
@@ -31,6 +31,11 @@ default = ["dev-tools", "treesit", "jit", "wasm", "native-kernels", "stdimage", 
 # file), where `BROOD_NO_STDIMAGE=1` is the per-run lever. Costs nothing to leave on: with
 # no image present the install is one absent-file check.
 stdimage = []
+# The large sections of a startup image are packed with LZ4 (`boot/image/packed.rs`, ADR-1041):
+# a third of the disk, for about 0.1 s more at the start of a project whose image is 600 MB and
+# nothing for one of a few. On by default; `./configure --without-image-compression` leaves it
+# out. Off in the tab, whose image is downloaded compressed.
+image-compression = ["dep:lz4_flex"]
 # Brotli (`%brotli`/`%unbrotli`, `zlib/brotli`): the `Content-Encoding: br` codec an HTTP
 # server wants and a game never calls. On by default and in every native build; off in the
 # tab (`crates/tab`), where its encoder was ~340 KB of the wasm. Without it the two builtins
@@ -261,6 +266,8 @@ getrandom = "0.4"
 # gzip/zlib/raw-deflate compression (the `zlib` builtins).
 # Already in the tree transitively; a direct dep pins it for the compress builtins.
 flate2 = "1"
+# LZ4 blocks, for the startup image: pure Rust, and the quickest to unpack.
+lz4_flex = { version = "1", default-features = false, features = ["std"], optional = true }
 # Brotli compression (the `%brotli`/`%unbrotli` builtins) — the `Content-Encoding: br`
 # wire format, which beats gzip on text at a comparable cost. Pure-Rust, no_std-friendly.
 brotli = { version = "9", optional = true }

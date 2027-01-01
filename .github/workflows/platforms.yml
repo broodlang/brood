@@ -42,6 +42,7 @@ jobs:
         run: >
           cargo check -p cli --no-default-features
           --features brood/treesit-grammars --features brood/jit --features brood/stdimage
+          --features brood/image-compression
       - name: cargo check — brood-lsp
         run: cargo check -p brood-lsp
       # The gui backend (KI-125) is compiled by this build, so it needs no check of its own.

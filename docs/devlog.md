@@ -5967,3 +5967,9 @@ passed over, as editors add their own.
 **2027-01-01: `nest mcp` keeps its stdin from the code it evaluates (KI-511).** `(io/read-line)` in an `eval` took the client's next request. A server whose protocol is stdin now owns it (`%read-line-start` with `own`), a line that is not UTF-8 is answered, `check-source` says when a snippet does not parse, and a long answer is cut and says so. Found by driving the server by hand.
 
 **2027-01-01: `nest mcp`'s `callers` finds every use (KI-512).** It searched for the spelling it was asked with. `codemod/global-references` answers by the rules `nest rename` has for what a name means in a file, and the two now share them.
+
+**2027-01-01: the large parts of a startup image are packed (ADR-1041).** LZ4, in 1 MB blocks: a game's image of 606 MB is 206 MB, and its start 0.13 s longer. `./configure --without-image-compression` turns it off. The image format is v15, so every image is written once more.
+
+**2027-01-01: `http/serve` refuses a body cut short.** It handed the handler as much as had come, which a handler cannot tell from a whole upload. A body that ends before its `Content-Length` is answered 400, one that stops coming 408. Breaking for a handler that took part of a body on purpose.
+
+**2027-01-01: `nest deploy` names what only a restart takes.** It said "already runs the current files" when `project.blsp`, a `:path` dependency's module or a deleted one had changed.

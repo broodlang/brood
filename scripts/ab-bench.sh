@@ -243,6 +243,8 @@ else
   base_feature_overrides=""
   grep -q '^stdimage *=' "$wt/crates/lisp/Cargo.toml" 2>/dev/null \
     || base_feature_overrides="$base_feature_overrides WITH_STDIMAGE=0"
+  grep -q '^image-compression *=' "$wt/crates/lisp/Cargo.toml" 2>/dev/null \
+    || base_feature_overrides="$base_feature_overrides WITH_IMAGE_COMPRESSION=0"
   [ -n "$base_feature_overrides" ] &&
     echo "ab-bench: baseline predates$(echo "$base_feature_overrides" | sed 's/ WITH_/ /g;s/=0//g') — building it without" >&2
   # shellcheck disable=SC2086  # word splitting is intended for the VAR=VAL overrides
