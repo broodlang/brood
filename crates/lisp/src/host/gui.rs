@@ -434,6 +434,9 @@ pub enum Seen {
     At { at_ns: i64, refresh: Refresh },
     /// It never was: another took its place, or the window was not to be seen.
     Never,
+    /// The system does not say. What is known is the screen's beat: it refreshed at `at_ns`, the
+    /// last time before the next picture was painted.
+    Beat { at_ns: i64, refresh: Refresh },
 }
 
 /// How long a screen shows a picture before it can show the next.
@@ -460,12 +463,15 @@ impl Refresh {
 pub enum SeenBy {
     /// the desktop that puts the windows together
     Compositor,
+    /// the screen's own refreshes, waited for in the kernel
+    Screen,
 }
 
 impl SeenBy {
     pub fn name(self) -> &'static str {
         match self {
             SeenBy::Compositor => "compositor",
+            SeenBy::Screen => "screen",
         }
     }
 }

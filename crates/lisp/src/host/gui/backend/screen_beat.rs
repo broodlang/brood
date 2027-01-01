@@ -9,7 +9,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Whether a screen of `own` millihertz is beside a faster one of `all`: over a hundredth
 /// faster, as 59.94 and 60 Hz are one beat to a compositor.
@@ -24,6 +24,8 @@ pub(super) fn beside_a_faster(own: u32, all: impl IntoIterator<Item = u32>) -> b
 struct Beats {
     /// The refreshes counted so far.
     count: u64,
+    /// When the last of them was.
+    last: Option<Instant>,
     /// The screen's refreshes are not to be had any more: nobody waits for one.
     over: bool,
 }
@@ -52,8 +54,10 @@ impl ScreenBeat {
             .spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let more = refresh();
+                    let at = more.then(Instant::now);
                     let mut beats = counted.0.lock().unwrap_or_else(PoisonError::into_inner);
                     beats.count += u64::from(more);
+                    beats.last = at.or(beats.last);
                     beats.over = !more;
                     counted.1.notify_all();
                     if !more {
@@ -72,6 +76,22 @@ impl ScreenBeat {
 
     pub(super) fn screen(&self) -> &str {
         &self.screen
+    }
+
+    /// When the screen last refreshed, without waiting: `None` before the first, and where its
+    /// refreshes are not to be had any more.
+    #[cfg(any(windows, test))]
+    pub(super) fn last(&self) -> Option<Instant> {
+        let beats = self.beats.0.lock().unwrap_or_else(PoisonError::into_inner);
+        beats.last.filter(|_| !beats.over)
+    }
+
+    /// The refreshes of the screen `window` is on, whatever screens are beside it.
+    #[cfg(windows)]
+    pub(super) fn of(window: &winit::window::Window) -> Option<ScreenBeat> {
+        let screen = window.current_monitor()?.name()?;
+        let mut refreshes = vertical_blank::Refreshes::of(&screen)?;
+        ScreenBeat::counted(screen, move || refreshes.wait())
     }
 
     /// Waits for the first refresh since the last present was told: at once when one has gone
@@ -207,7 +227,6 @@ mod vertical_blank {
 mod tests {
     use super::*;
     use std::sync::mpsc;
-    use std::time::Instant;
 
     #[test]
     fn only_a_screen_beside_a_faster_one_keeps_its_own_beat() {

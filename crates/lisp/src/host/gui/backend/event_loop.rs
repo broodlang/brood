@@ -1096,6 +1096,9 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     #[cfg(windows)]
                     if w.present_events {
                         w.screen_beat = screen_beat::beat_of(&w.window, w.screen_beat.take());
+                        if let Some(source) = &mut w.seen {
+                            source.look(&w.window);
+                        }
                     }
                 }
                 // (what has been told of earlier pictures, and this one asked for)

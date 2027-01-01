@@ -354,8 +354,12 @@ pub(in crate::builtins) fn gui_presents(args: &[Value], _: EnvId, heap: &mut Hea
         if let Some((seen, by)) = entry.seen {
             use crate::host::gui::{Refresh, Seen};
             match seen {
-                Seen::At { at_ns, refresh } => {
-                    pairs.push((value::kw("seen"), Value::int(at_ns)));
+                Seen::At { at_ns, refresh } | Seen::Beat { at_ns, refresh } => {
+                    let name = match seen {
+                        Seen::Beat { .. } => "refreshed",
+                        _ => "seen",
+                    };
+                    pairs.push((value::kw(name), Value::int(at_ns)));
                     pairs.push((
                         value::kw("refresh"),
                         match refresh {
