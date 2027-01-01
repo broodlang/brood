@@ -256,7 +256,10 @@ pub struct WindowSpec {
     /// How many frames may be under way at once (the `{:frames-in-flight …}` open option):
     /// 1, the default, waits for the card and the compositor before the next frame is
     /// recorded, so a keystroke's frame is the next one shown; 2 records the next while the
-    /// card draws, for a game whose frame fills most of a refresh. GPU target only (ADR-1000).
+    /// card draws, for a game whose frame fills most of a refresh; 3 gives the card and the
+    /// compositor a refresh more between them, for a game that times each picture itself (an
+    /// image is in use from its acquire till the next is shown, which at 60 Hz can be longer
+    /// than two refreshes with neither of them busy). GPU target only (ADR-1000).
     pub frames_in_flight: u32,
     /// Who repeats a held key (the `{:key-repeat …}` open option, ADR-441).
     pub key_repeat: KeyRepeat,
