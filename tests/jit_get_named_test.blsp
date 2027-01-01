@@ -10,7 +10,8 @@
 
 (defrecord gn-box (speed empty))
 (defrecord gn-asked (held))
-(impl Lookup jit-get-named-test/gn-asked
+(impl Lookup
+  jit-get-named-test/gn-asked
   (lookup-get (self key) (if (= key :speed) 77 nil))
   (lookup-keys (self) [:speed]))
 
@@ -20,10 +21,14 @@
 
 ;; several names at once, so that they lie at different depths as the map grows
 (defn gn-four (m) [(get m :speed) (get m :offset) (get m :heading) (get m :missing)])
-(defn gn-four-by-value (m) (into [] (seq/mapv [:speed :offset :heading :missing] (fn (key) (gn-by-value m key)))))
+(defn gn-four-by-value (m)
+  (into [] (seq/mapv [:speed :offset :heading :missing] (fn (key) (gn-by-value m key)))))
 (defn gn-any (m) (get m :speed))
 
-(defn- gn-warm () (fold (range 3000) nil (fn (_acc _index) (gn-four {:speed 1}) (gn-by-value {:speed 1} :speed) (gn-any {:speed 1}))))
+(defn- gn-warm ()
+  (fold (range 3000)
+    nil
+    (fn (_acc _index) (gn-four {:speed 1}) (gn-by-value {:speed 1} :speed) (gn-any {:speed 1}))))
 
 (defn- gn-grown (size)
   ;; a map of `size` other names, then the four that are read but one
@@ -66,8 +71,8 @@
     (assert-error (gn-any [1 2]))
     (assert-error (gn-any 5))))
 
-(describe "a field read by a name, across processes" :isolated
-  (test "is the same in every process, from a map sent and from a shared one"
+(describe "a field read by a name, across processes"
+  :isolated (test "is the same in every process, from a map sent and from a shared one"
     (let (self (self) m (gn-grown 90))
       (doseq (worker (range 8))
         (spawn (do (gn-warm) (send self [worker (gn-four m)]))))
