@@ -2827,7 +2827,9 @@ directory on the same machine, run `nest deploy shop`. It checks the project as 
 sources, not the tests) and loads nothing when there is a warning. Then the program loads every file changed
 since it last loaded it, all of them or none, with the servers they define paused as above. A file saved
 after the check is refused too. The exit code is 1 when nothing was deployed, or when a `code-change`
-raised: that server is in the new code with its old state.
+raised: that server is in the new code with its old state. What a deploy cannot load is named on stderr, as
+needing a restart: a changed `project.blsp`, lock file or module of a `:path` dependency, and a module
+whose file is gone.
 
 **A call that times out leaves nothing behind.** `gen/call-timeout` mints a fresh
 `(ref)` for the reply and, on the deadline path, **deactivates** it with

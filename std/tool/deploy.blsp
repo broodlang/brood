@@ -16,6 +16,24 @@
 (defn- file-times (root)
   (into {} (map (project/source-files root) (fn (path) [path (or (file/mtime path) 0)]))))
 
+(defn- restart-files (root)
+  "The files of the program at `root` that no deploy loads, with their times: its manifest and
+lock file, and its dependencies' modules."
+  (let (own (into #{} (project/source-files root)))
+    (into {}
+      (map (append [(path/join root "project.blsp") (path/join root "project.lock.blsp")]
+             (seq/reject (seq/distinct (map (seq *module-files*) second))
+               (fn (path) (contains? own path))))
+        (fn (path) [path (or (file/mtime path) 0)])))))
+
+(defn- needs-restart (started)
+  "What changed since the program `started` (its `restart-files` then) that only a restart takes:
+those files, and the modules it loaded whose file is gone."
+  (sort (append (seq/keep (seq started)
+                  (fn ([path time]) (when (not (= time (or (file/mtime path) 0))) path)))
+          (seq/keep (keys project/*loaded-mtimes*)
+            (fn (path) (when (not (file/exists? path)) (str path " (deleted)")))))))
+
 (defn- refusal (root asked-root checked)
   "Why this program will not load what `asked-root`'s check passed, or nil."
   (let (unchecked (seq/filter (project/changed-sources root)
@@ -26,7 +44,7 @@
       (not (empty? unchecked)) (str "changed since the check: " (string/join unchecked ", "))
       else nil)))
 
-(defn- answer (root asked-root checked)
+(defn- answer (root asked-root checked started)
   (try
     (let (why-not (refusal root asked-root checked))
       (if why-not
@@ -38,17 +56,31 @@
               label-of (fn (pid) (->string (or (proc/label pid) pid))))
           [:deployed
             {:files files
+             :restart (needs-restart started)
              :upgraded (count (get report :upgraded))
              :late (map (get report :late) label-of)
              :failed (map (get report :failed) (fn ([pid problem]) [(label-of pid) problem]))}])))
     (catch failure [:refused (error-message failure)])))
 
 (defn- serve-loop (root)
+  "Answer deploys until the program at `root` has loaded, which `nest run` does after this is
+running and which says what its dependencies are; then go on with what it loaded."
+  (if (= project/*loaded-mtimes* {})
+    (do
+      (receive
+        ([:deploy from token asked-root checked]
+          (send from [:deploy-answer token (answer root asked-root checked {})]))
+        (_ nil)
+        (after 100 nil))
+      (serve-loop root))
+    (serve-loaded root (restart-files root))))
+
+(defn- serve-loaded (root started)
   (receive
     ([:deploy from token asked-root checked]
-      (send from [:deploy-answer token (answer root asked-root checked)]))
+      (send from [:deploy-answer token (answer root asked-root checked started)]))
     (_ nil))
-  (serve-loop root))
+  (serve-loaded root started))
 
 (defn serve (root)
   "Answer `nest deploy` for the project at `root` from this runtime, which must be a node
@@ -83,16 +115,22 @@
       (after *answer-ms* [:refused "no answer; was it started with `nest run --name`?"]))))
 
 (defn- print-report (spec report)
-  (let (files (get report :files))
-    (if (empty? files)
-      (io/puts "nest deploy:" spec "already runs the current files")
-      (io/puts "nest deploy:"
-        (count files)
-        "file(s) loaded into"
-        (str spec ",")
-        (get report :upgraded)
-        "server(s) on the new code"))
+  (let (files (get report :files)
+        restart (get report :restart))
+    (cond
+      (not (empty? files))
+        (io/puts "nest deploy:"
+          (count files)
+          "file(s) loaded into"
+          (str spec ",")
+          (get report :upgraded)
+          "server(s) on the new code")
+      (empty? restart) (io/puts "nest deploy:" spec "already runs the current files")
+      else (io/puts "nest deploy: no changed source to load into" spec))
     (doseq (path files) (io/puts " " path))
+    (when (not (empty? restart))
+      (io/puts "nest deploy: restart" spec "to take these changes:" :to *err*)
+      (doseq (path restart) (io/puts " " path :to *err*)))
     (doseq (label (get report :late))
       (io/puts "  busy, on the new code when it is done:" label))
     (doseq ([label problem] (get report :failed))

@@ -80,6 +80,76 @@ fn project_in(tmp: &Path) -> std::path::PathBuf {
     project
 }
 
+/// What a deploy cannot load is named, where it used to say that the program was current: the
+/// manifest, a module of a `:path` dependency, a module that is gone.
+#[test]
+fn what_only_a_restart_takes_is_named() {
+    let tmp = temp_dir("deploy-restart");
+    let project = project_in(&tmp.path);
+    let library = tmp.path.join("lib");
+    std::fs::create_dir_all(library.join("src")).unwrap();
+    std::fs::write(
+        library.join("project.blsp"),
+        "(project :name \"lib\" :version \"0.1.0\")\n",
+    )
+    .unwrap();
+    std::fs::write(
+        library.join("src/helper.blsp"),
+        "(defmodule helper)\n(defn one () 1)\n",
+    )
+    .unwrap();
+    let manifest = "(project :name \"app\" :version \"0.1.0\" :main app\n  \
+                    :dependencies [[lib :path \"../lib\"]])\n";
+    std::fs::write(project.join("project.blsp"), manifest).unwrap();
+    std::fs::write(
+        project.join("src/spare.blsp"),
+        "(defmodule spare)\n(defn two () 2)\n",
+    )
+    .unwrap();
+    let deploy = || {
+        let out = nest(&tmp.path, &project)
+            .args(["deploy", "shop"])
+            .output()
+            .expect("nest deploy");
+        assert!(out.status.success(), "{}", text(&out));
+        text(&out)
+    };
+    let _program = Program(
+        nest(&tmp.path, &project)
+            .args(["run", "--name", "shop"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("nest run"),
+    );
+    wait_for_state(&project, "7");
+    let same = deploy();
+    assert!(same.contains("already runs"), "{same}");
+    assert!(!same.contains("restart"), "{same}");
+
+    std::thread::sleep(Duration::from_millis(1100));
+    std::fs::write(
+        library.join("src/helper.blsp"),
+        "(defmodule helper)\n(defn one () 11)\n",
+    )
+    .unwrap();
+    let dependency = deploy();
+    assert!(dependency.contains("restart shop"), "{dependency}");
+    assert!(dependency.contains("helper.blsp"), "{dependency}");
+    assert!(!dependency.contains("already runs"), "{dependency}");
+    assert!(!dependency.contains("project.blsp"), "{dependency}");
+
+    // With a source to load as well, both are said.
+    std::fs::write(project.join("project.blsp"), format!("{manifest}\n")).unwrap();
+    std::fs::remove_file(project.join("src/spare.blsp")).unwrap();
+    std::fs::write(project.join("src/counter.blsp"), AFTER).unwrap();
+    let all = deploy();
+    assert!(all.contains("1 file(s) loaded"), "{all}");
+    for named in ["helper.blsp", "project.blsp", "spare.blsp (deleted)"] {
+        assert!(all.contains(named), "{named}: {all}");
+    }
+}
+
 #[test]
 fn a_running_program_takes_only_what_passed_the_check() {
     let tmp = temp_dir("deploy");
