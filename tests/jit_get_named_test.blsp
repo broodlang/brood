@@ -77,4 +77,4 @@
       (doseq (worker (range 8))
         (spawn (do (gn-warm) (send self [worker (gn-four m)]))))
       (doseq (worker (range 8))
-        (assert= [1.5 [90] nil nil] (receive ([(pin worker) answer] answer) (after 20000 :late)))))))
+        (assert= [1.5 [90] nil nil] (receive ([^worker answer] answer) (after 20000 :late)))))))
