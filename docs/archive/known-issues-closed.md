@@ -16,6 +16,22 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-507 — ✅ FIXED 2027-01-01. `http/fetch` of GitHub's API now and then returned part of the answer, as a whole one
+
+`nest update-brood --check` failed twice in an hour on an answer that was no JSON, and forty times
+it did not. A probe asking every seven minutes caught one: 39 092 bytes of 47 676, no
+`Content-Length`, the TLS connection ended properly. The reader had dropped nothing: Python's `ssl`
+got the same. GitHub answers a request it has in its cache with a length; an answer it has just
+made it passes on as it comes, and to an HTTP/1.0 request, which cannot be sent chunks, it stops
+early. Of answers without a length, four of four were cut at 1.0 and four of four whole at 1.1.
+
+The client spoke 1.0 so that a body would never be chunked. It decodes chunks since KI-506, so
+`request` speaks 1.1 with `Connection: close`. What that asks for: `Host` carries a port that is not
+the scheme's own, and an interim answer (100, 103) is passed over, which the kept-open `connection`
+did not do either. `sse/connect` still speaks 1.0: it reads a stream that has no end to miss.
+
+Guards: `tests/http_test.blsp` and `tests/http_keepalive_test.blsp`, each part sabotaged.
+
 ## KI-506 — ✅ FIXED 2027-01-01. `http/request`, `fetch` and `post` gave an answer that was cut off as a whole one
 
 The one-shot client reads until the server closes and parsed whatever had come. Nothing compared

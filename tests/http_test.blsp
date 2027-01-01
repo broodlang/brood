@@ -431,6 +431,10 @@
       (assert= (get h "User-Agent") "brood")
       (assert= (get h "Connection") "close")
       (assert= (get h "Content-Length") "3")))
+  (test "Host carries a port that is not the scheme's own"
+    (defn- host-of (url) (get (http/request-headers (http/parse-url url) #b"" nil) "Host"))
+    (assert= (list "h:8080" "h" "h" "h:80")
+      (map ["http://h:8080/" "http://h:80/" "https://h/" "https://h:80/"] host-of)))
   (test "no Content-Length for an empty body"
     (refute (contains? (http/request-headers {:host "h"} #b"" nil) "Content-Length")))
   (test "caller headers override the defaults and add new ones"
@@ -815,6 +819,13 @@
       (:status (answered (asked-of "HTTP/1.1 304 Not Modified\r\nContent-Length: 100\r\n\r\n" fetch)))))
   (test "a body that declares no length ends at the close"
     (assert= "all of it" (body-text (answered (asked-of "HTTP/1.0 200 OK\r\n\r\nall of it" fetch)))))
+  (test "an interim answer is passed over for the one it announces"
+    (let (early "HTTP/1.1 103 Early Hints\r\nLink: </a.css>\r\n\r\n"
+          resp (answered (asked-of (str early
+                                     early "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nbody")
+                           fetch)))
+      (assert= [200 "body"] [(:status resp) (body-text resp)]))
+    (is (failure? (asked-of "HTTP/1.1 100 Continue\r\n\r\n" fetch))))
   (test "across processes: each of many clients is told of its own"
     (let (me (self) numbers (range 0 16))
       (doseq (number numbers)
@@ -826,3 +837,21 @@
       (doseq (number numbers)
         (assert= (if (math/even? number) "full" :short)
           (receive ([:got ^number outcome] outcome) (after test/*wait-ms* :timeout)))))))
+
+;; KI-507: to an HTTP/1.0 request GitHub cuts an answer it has just made short, with no length
+;; to tell by. In 1.1 the body says where it ends.
+(describe "http: a one-shot request speaks HTTP/1.1"
+  (test "the request line, the Host with its port, and Connection: close"
+    (let (me (self))
+      (spawn (let (listener (listen 0))
+               (send me [:port (tcp/local-port listener)])
+               (serve-loop listener
+                 (fn (req)
+                   (let (headers (get req :headers))
+                     (text-response (string/join [(get req :version)
+                                                   (get headers "host")
+                                                   (get headers "connection")]
+                                      " ")))))))
+      (let (port (receive ([:port port] port) (after test/*wait-ms* (error "no server"))))
+        (assert= (str "HTTP/1.1 127.0.0.1:" port " close")
+          (body-text (answered (fetch (str "http://127.0.0.1:" port "/")))))))))

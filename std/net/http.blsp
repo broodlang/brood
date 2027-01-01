@@ -728,6 +728,10 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
   (let (length (string/->number (or (/get headers "content-length") "x")))
     (when (int? length) length)))
 
+(defn- http-interim? (status)
+  ;; an answer that comes before the answer (100 Continue, 103 Early Hints): a head alone
+  (and (>= status 100) (< status 200) (not (= status 101))))
+
 (defn- http-stopped-short (have)
   (failure "http: the response stopped short (" have ")"))
 
@@ -756,6 +760,7 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
           body (/get resp :body)
           length (http-declared-length headers))
       (cond
+        (http-interim? (/get resp :status)) (http-whole-response method body)
         (http-bodiless? method (/get resp :status)) resp
         (http-chunked? headers)
           (let (whole (http-dechunk body 0 nil))
@@ -781,28 +786,34 @@ knows the body is text — the map itself always carries byte-faithful `bytes`.
     ([:tcp-error ^sock msg] [:error msg])
     (after wait [:error "http: timed out waiting for a response"])))
 
+(defn- http-host-header (u)
+  ;; the host, and the port when it is not the scheme's own
+  (let (default (if (= (/get u :scheme) "https") 443 80) port (or (/get u :port) default))
+    (if (= port default) (/get u :host) (str (/get u :host) ":" port))))
+
 (defn request-headers (u body-bytes extra)
   "The request header map: Host / User-Agent / Connection: close, plus
 Content-Length (the body's **byte** count) when `body-bytes` is non-empty, with
 the caller's `extra` headers merged on top (so any of those can be overridden).
 `extra` is a name→value map (or nil)."
-  (let (base {"Host" (/get u :host) "User-Agent" "brood" "Connection" "close"}
+  (let (base {"Host" (http-host-header u) "User-Agent" "brood" "Connection" "close"}
         base2 (if (= (count body-bytes) 0)
                 base
                 (assoc base "Content-Length" (str (count body-bytes)))))
     (merge base2 (or extra {}))))
 
 (defn request-head (method u headers &optional (version "HTTP/1.0"))
-  "The request head — request line in `version` (HTTP/1.0 by default, which `request` and
-`sse/connect` speak; the kept-alive `connection` speaks 1.1), `headers` (a name→value map, see
+  "The request head — request line in `version` (HTTP/1.0 by default, which
+`sse/connect` speaks; `request` and the kept-alive `connection` speak 1.1), `headers` (a name→value map, see
 `request-headers`), blank line — for `method` to the parsed url `u` (from `parse-url`).
 The target is the path plus `?query` when there is one. Shared by `request` and
 `sse/connect`, so both refuse the same things: **raises** if the method, the target or
 any header carries a CR or LF (request splitting).
 
     (http/request-head \"GET\" (http/parse-url \"http://h/p?q=1\") {\"Host\" \"h\"})   ;=> \"GET /p?q=1 HTTP/1.0\\r\\nHost: h\\r\\n\\r\\n\""
-  ;; HTTP/1.0 on purpose: a 1.0 response cannot be chunked, so a body — buffered here, or
-  ;; an event stream read in TEXT mode by `sse` — is the plain byte stream up to close.
+  ;; HTTP/1.0 by default for `sse`: a 1.0 response cannot be chunked, so an event stream read
+  ;; in TEXT mode is the plain byte stream up to close. A body that has an end is asked for in
+  ;; 1.1, which says where it is (KI-507).
   ;; The target comes from a caller-supplied URL, so it is untrusted: a CRLF in the
   ;; path/query would end the request line and inject a header (or a whole second
   ;; request). Same for a hand-passed method.
@@ -834,7 +845,7 @@ any header carries a CR or LF (request splitting).
       (http-whole-response method (second result)))))
 
 (defn request (method url &optional (opts {}))
-  "Make an HTTP/1.0 request: `method` (e.g. \"GET\"/\"POST\"), `url` (http or https),
+  "Make one HTTP/1.1 request on a connection of its own: `method` (e.g. \"GET\"/\"POST\"), `url` (http or https),
 and `opts` `{:headers <name→value map> :body <string|bytes|iolist>}`. Always
 returns a response map `{:status :headers :body}` — `:body` is a byte-faithful
 `bytes` value (`(body-text resp)` decodes a text body) — whatever the status; a
@@ -866,7 +877,7 @@ process (it `receive`s the response); the root process counts."
         body (or (/get opts :body) "")
         body-bytes (bytes/append body)
         headers (request-headers u body-bytes (/get opts :headers))
-        head (request-head method u headers)
+        head (request-head method u headers "HTTP/1.1")
         ;; Binary mode before the request goes out (both transports): the peer
         ;; cannot respond before it has our request, so every response chunk
         ;; arrives as byte-faithful `bytes`. TLS sends the request itself, so
@@ -909,7 +920,7 @@ response map (`:body` is `bytes`; see `body-text`).
   (request "POST" url (assoc opts :body body)))
 
 ;; ---- HTTP/1.1: a connection that stays open (ADR-451) --------------------------
-;; `request` is one-shot HTTP/1.0: a socket per request, the body read to close. A
+;; `request` is one-shot: a socket per request, `Connection: close`, all of it read to the close. A
 ;; `connection` is a process that holds ONE socket to one origin and sends requests on it
 ;; in turn, HTTP/1.1, so a client making many calls to one API pays one TCP (and TLS)
 ;; handshake instead of one per call. A response is framed the 1.1 way —
@@ -988,7 +999,7 @@ response map (`:body` is `bytes`; see `body-text`).
 failure. `seed` is bytes already read (a previous response's `:rest`); `method` matters
 only for HEAD, whose response has no body. `:close?` is true when the connection cannot
 carry another request — the server said `Connection: close`, or sent a body framed by
-nothing but its close.
+nothing but its close. An interim answer (100, 103) is passed over for the one it announces.
 
     (http/read-response sock)   ;~> {:response #response{…} :rest #b\"\" :close? false}"
   (let (head (http-framed (tcp/read-until sock
@@ -1009,22 +1020,20 @@ nothing but its close.
                    chunked? (http-read-chunks sock rest nil 0)
                    (int? length) (http-read-exactly sock length rest)
                    else (http-read-to-close sock rest)))
-        (if (failure? body)
-          body
-          {:response (assoc resp :body (first body))
-           :rest (second body)
-           :close? (or (= connection "close")
-                     (and (not no-body?) (not chunked?) (not (int? length))))})))))
+        (cond
+          (http-interim? status) (read-response sock rest method)
+          (failure? body) body
+          else
+            {:response (assoc resp :body (first body))
+             :rest (second body)
+             :close? (or (= connection "close")
+                       (and (not no-body?) (not chunked?) (not (int? length))))})))))
 
 (defn- http-open (u opts)
   ;; a fresh socket to `u`'s origin, owned by the calling (connection) process, binary
   (if (= (/get u :scheme) "https")
     (tls/connect (/get u :host) (/get u :port) {:ca (/get opts :ca) :alpn ["http/1.1"]})
     (let (s (tcp/connect (/get u :host) (/get u :port))) (tcp/set-binary s true) s)))
-
-(defn- http-host-header (u)
-  (let (default (if (= (/get u :scheme) "https") 443 80))
-    (if (= (/get u :port) default) (/get u :host) (str (/get u :host) ":" (/get u :port)))))
 
 (defn- http-request-text (u method target ropts)
   ;; the request as it goes out, `[head body]`. Raises for what cannot be written: a CR or LF
