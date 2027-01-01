@@ -5963,3 +5963,7 @@ passed over, as editors add their own.
 **2027-01-01: a window takes a texture packed as BC7 (ADR-1040).** `%gui-texture-packed`, and `:texture-packed` of `gui-display`: a quarter of the card's memory. Where the card has no such format, and for the CPU painter, the blocks are unpacked.
 
 **2027-01-01: a rename from an editor reaches `shapes/area` too, and refuses what is not the project's (KI-510).** In a named project the language server compared qualified calls with the rooted name, which no file writes. Found by driving `brood-lsp` by hand over a small project.
+
+**2027-01-01: a name bound before its module is loaded is not lost in a released program (KI-515).** `load_section_entries` keeps an already defined data global (`reserve`), and looked it up with
+`env_get`, which answers with the value of a `binding` in force: the definition was skipped. It asks `global_beneath_bindings` now. Found by a game whose packed version died while loading. `defonce`
+asks `bound?`, which sees a `binding` too: not changed.
