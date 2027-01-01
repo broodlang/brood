@@ -240,8 +240,15 @@ pub fn check_located(heap: &Heap, form: Value) -> Vec<(Option<Pos>, String)> {
     // …and the inference memos, whose entries were computed against that file's Ctx
     // tables (`fn_form`, `clause_arms`) — `signature_string` already does this.
     sigs::clear_sig_memo();
+    // What the form itself defines is known in it, as in a file: a function calls itself, and
+    // a redefinition is read by its own parameters, not by those of the one it replaces.
+    let mut ctx = Ctx::default();
+    collect_def_names(heap, form, &mut ctx);
+    let mut guarded = HashSet::new();
+    collect_bound_guards(heap, form, &mut guarded);
+    ctx.set_bound_guarded(guarded);
     let mut out = Vec::new();
-    walk::check_top_level(heap, form, &Ctx::default(), &mut out);
+    walk::check_top_level(heap, form, &ctx, &mut out);
     out.into_iter().map(Finding::into_pair).collect()
 }
 

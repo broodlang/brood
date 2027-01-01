@@ -16,6 +16,23 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-509 — ✅ FIXED 2027-01-01. The REPL warned about right definitions
+
+**Symptom.** At the prompt, `(defn down (n) (if (= n 0) 0 (down (- n 1))))` printed
+`warning: unbound symbol: down`, and defined it. With `(defn f (x) x)` in the image,
+`(defn f (x y) (if x (f y x) 1))` printed `f: expected 1 argument (x), got 2`. A name asked for with
+`(bound? 'name)` was reported in the branch it guards, and so were two functions of one line that call
+each other.
+
+**Cause.** The REPL checks what is typed before it runs, one form at a time, with `reflect/check`.
+That walked the form with nothing but the live image to go by, where a file's check first collects what
+the file defines and what it guards.
+
+**Fix.** `check_located` collects both from the form, and the REPL hands a line's forms over together.
+
+**Guard.** `tests/repl_test.blsp`, `repl/repl-check-warnings — a line knows what it defines`: red for
+each of the three parts taken out, and a real typo is still reported.
+
 ## KI-508 — ✅ FIXED 2027-01-01. A deep recursion of plain integers never ended on one core
 
 **Symptom.** `(defn f (n) (+ 1 (f n))) (f 1)` hung for a minute, once, on a loaded machine, and then

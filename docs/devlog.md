@@ -5958,3 +5958,5 @@ passed over, as editors add their own.
 **2027-01-01: the one-shot HTTP client speaks HTTP/1.1 (KI-507).** GitHub cuts some answers to an HTTP/1.0 request short without a word. `Host` carries the port, and both clients pass over interim answers.
 
 **2027-01-01: a deep recursion of plain integers ends on one core (KI-508).** The compiler thread's own map answered a function that had left the register worker with that worker. Found by running the `brood` command by hand; twice as fast on many cores as well.
+
+**2027-01-01: the REPL no longer warns about right definitions (KI-509).** `reflect/check` knows what the form it reads defines and guards, as the check of a file does: a function that calls itself is not unbound at its first definition, and a redefinition is measured by its own parameters. Found by driving the REPL on a terminal.

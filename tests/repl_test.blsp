@@ -32,6 +32,31 @@
     (refute (repl/repl-incomplete? "boom"))
     (refute (repl/repl-incomplete? 42))))
 
+;; What is typed is checked before it runs, so the names it defines are not in the image yet.
+(describe "repl/repl-check-warnings — a line knows what it defines"
+  (test "a function that calls itself is not told its own name is unbound"
+    (assert= (repl/repl-check-warnings "(defn repl-down (n) (if (= n 0) 0 (repl-down (- n 1))))")
+      nil)
+    (assert= (repl/repl-check-warnings "(def repl-loop (fn (n) (if (= n 0) 0 (repl-loop (- n 1)))))")
+      nil))
+  (test "functions of one line that call each other are not either"
+    (assert= (repl/repl-check-warnings "(defn repl-ev? (n) (if (= n 0) true (repl-od? (- n 1)))) (defn repl-od? (n) (if (= n 0) false (repl-ev? (- n 1))))")
+      nil))
+  (test "a redefinition is read by its own parameters, not by the old one's"
+    (reflect/eval-string "(defn repl-regrown (one) one)")
+    (assert= (repl/repl-check-warnings "(defn repl-regrown (one two) (if one (repl-regrown two one) 1))")
+      nil)
+    (assert (includes? (first (repl/repl-check-warnings "(defn repl-regrown (one two) (if one (repl-regrown two) 1))"))
+              "expected 2 arguments")))
+  (test "a name asked for with bound? is not reported, and a typo still is"
+    (assert= (repl/repl-check-warnings "(if (bound? 'repl-absent) (repl-absent 1) 2)") nil)
+    (assert= (repl/repl-check-warnings "(defn repl-typo (n) (repl-nosuch n))")
+      (list "unbound symbol: repl-nosuch"))
+    (assert= (repl/repl-check-warnings "1 (repl-nosuch 2)") (list "unbound symbol: repl-nosuch")))
+  (test "half a form, and nothing, have no warnings"
+    (assert= (repl/repl-check-warnings "(defn repl-half (n)") nil)
+    (assert= (repl/repl-check-warnings "; only a comment") nil)))
+
 (describe "repl/repl-eval-print — completeness reporting"
   (test "a partial form reports :more (so the loop reads another line)"
     ;; eval-string reads all forms before evaluating any, so an unclosed form

@@ -458,12 +458,14 @@ and `(binding (*print-length* nil) …)` lifts the bound for a form."
 ;; here we surface the type/arity misuse it can't. Advisory — printed before the result,
 ;; never blocks it, silent when clean, on incomplete input, or under `BROOD_NO_CHECK`.
 (defn- repl-check-warnings (src)
-  "The advisory type-check warning strings for REPL input `src` (each complete form checked
-against the live image), or nil. Nil on incomplete input — there is nothing to check yet."
+  "The advisory type-check warning strings for REPL input `src` (its forms checked together
+against the live image, so each knows what the others define), or nil. Nil on incomplete
+input — there is nothing to check yet."
   (if (os/env "BROOD_NO_CHECK")
     nil
     ;; check-allow :discarded-catch — best-effort history / rc / cwd / half-typed input: nothing to report yet
-    (mapcat (check-allow :discarded-catch (try (reflect/read-all src) (catch _ nil))) reflect/check)))
+    (reflect/check (cons 'do
+                     (check-allow :discarded-catch (try (reflect/read-all src) (catch _ nil)))))))
 
 (defn- repl-warn (src)
   "Print `src`'s advisory type-check warnings to stderr — yellow on a TTY, plain on a pipe."
