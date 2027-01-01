@@ -5948,3 +5948,5 @@ and left the name unbound in the running program.
 
 **2027-01-01: `brood-lsp --version` and `--help` answer.** The server read no arguments and waited for an editor whatever it was given. One it does not know is still
 passed over, as editors add their own.
+
+**2027-01-01: `nest rename` of a name no file has fails, and says so.** It said "0 file(s) changed" and succeeded, whichever way it was asked to rename.

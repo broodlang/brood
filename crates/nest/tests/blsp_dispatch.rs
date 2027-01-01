@@ -516,13 +516,13 @@ fn stdimage_reports_what_it_built() {
 #[test]
 fn rename_rewrites_references_and_definition_in_a_project() {
     let proj = scaffolded("rename");
-    let (code, out, err) = nest_in(&proj, &["rename", "hello", "greet"]);
+    let (code, out, err) = nest_in(&proj, &["rename", "greeting", "salute"]);
     assert_eq!(code, 0, "{out}\n{err}");
     let demo = std::fs::read_to_string(proj.join("src").join("demo.blsp")).expect("demo");
     let main = std::fs::read_to_string(proj.join("src").join("main.blsp")).expect("main");
-    assert!(demo.contains("(defn greet"), "the definition:\n{demo}");
+    assert!(demo.contains("(defn salute ()"), "the definition:\n{demo}");
     assert!(
-        !main.contains("(hello") && main.contains("(greet"),
+        !main.contains("(greeting)") && main.contains("(salute)"),
         "the reference:\n{main}"
     );
     let (code, out, err) = nest_in(&proj, &["test"]);

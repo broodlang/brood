@@ -116,6 +116,16 @@ checkout ([[nested-checkouts]])."
     (io/puts (count changed) "file(s) changed")
     (count changed)))
 
+;; Finding nothing is a misspelt name far more often than it is a rename already done.
+(defn rename-status (old changed)
+  "The exit code of a rename of `old` that changed `changed` files: 0, or 1 after saying on
+stderr that `old` was not found when it changed none.
+
+    (codemod/rename-status \"old-parse\" 3)   ;=> 0"
+  (if (< 0 changed)
+    0
+    (do (io/puts (str "rename: found no `" old "` to rename") :to *err*) 1)))
+
 ;; ---- CST-backed rename (context-aware) ---------------------------------------
 ;; `token-replace` above is boundary-aware but CONTEXT-blind: it rewrites a name
 ;; wherever the characters appear — inside a docstring, inside a `;` comment, inside
@@ -1279,7 +1289,7 @@ is left alone.
   "Rename the global `qualified` (`mod/old`) to `new` — `mod/new`, or the bare `new` — across the
 project's .blsp files ([[rename-global-text]]). Prints each changed file; returns 0, or 1 with
 nothing written when `new` names another module (that is `nest move`), is not a name or is taken
-where `old` is used, or when no file declares the module.
+where `old` is used, when no file declares the module or when none has `old`.
 
     (codemod/rename-global \"linkview/old\" \"linkview/fresh\")   ;~> 0"
   (let (cut (string/last-index-of qualified "/")
@@ -1325,4 +1335,4 @@ where `old` is used, or when no file declares the module.
           (doseq (file (seq/reject files (fn (file) (contains? (into #{} readable) file))))
             (io/puts "  skipped (does not parse):" file))
           (io/puts (count changed) "file(s) changed")
-          0))))
+          (rename-status qualified (count changed))))))

@@ -168,6 +168,24 @@ fn a_rename_to_text_that_is_no_name_is_refused_and_writes_nothing() {
     );
 }
 
+/// "0 file(s) changed" and a success read as done, and a script went on.
+#[test]
+fn a_rename_that_finds_nothing_says_so_and_fails() {
+    let project = Project::new("unknown");
+    for args in [
+        &["rename", "totl", "sum-of"][..],
+        &["rename", "pricing/totl", "pricing/sum-of"],
+        &["rename", "--text", "totl", "sum-of"],
+        &["rename", "--refs-only", "totl", "sum-of"],
+        &["rename", "--swap", "totl", "sum-of"],
+    ] {
+        project.assert_refused(args, "rename: found no `");
+    }
+    let (code, out) = project.nest(&["rename", "--text", "total", "sum-of"]);
+    assert_eq!(code, Some(0), "{out}");
+    assert!(!out.contains("found no"), "{out}");
+}
+
 /// `:main` names its module and function bare, where no rewrite of references looks. Each of the
 /// three commands that can rename or move an entry point has to take it along.
 #[test]
