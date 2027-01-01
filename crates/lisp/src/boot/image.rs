@@ -1250,7 +1250,13 @@ fn load_section_entries(
             heap.set_sig_declarer(sym, declarer);
         }
         // A sig is not callable and cannot open the door, so it is never deferred.
-        if kind != KIND_SIG && kind != KIND_FOREIGN_SIG && heap.env_get(global, sym).is_some() {
+        // (Asked beneath any `binding`: a module first used inside one that binds its `defdyn`
+        // would find the bound value, keep that as the definition it was not, and leave the name
+        // unbound once the `binding` ended — KI-515.)
+        if kind != KIND_SIG
+            && kind != KIND_FOREIGN_SIG
+            && heap.global_beneath_bindings(sym).is_some()
+        {
             deferred.push((kind, sym, v));
             ns_define += t2.elapsed().as_nanos() as u64;
             done += 1;
@@ -1282,7 +1288,7 @@ fn load_section_entries(
     for (kind, sym, v) in deferred {
         if reserve {
             let existing_is_data = !matches!(
-                heap.env_get(global, sym).map(|e| e.unpack()),
+                heap.global_beneath_bindings(sym).map(|e| e.unpack()),
                 Some(value::ValueRef::Fn(_))
                     | Some(value::ValueRef::Macro(_))
                     | Some(value::ValueRef::Native(_))

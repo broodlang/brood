@@ -5981,3 +5981,6 @@ game sodium, whose step is 16 cars, each a map of some 74 fields.
   faults. A worker stopped on purpose leaves the old `pmap` waiting; that it was what stood still in the game's build
   is likely, and had not been shown when this was written. Guards: `tests/library_gaps_test.blsp`,
   `a_footprint_counts_shared_memory_once`.
+**2027-01-01: a name bound before its module is loaded is not lost in a released program (KI-515).** `load_section_entries` keeps an already defined data global (`reserve`), and looked it up with
+`env_get`, which answers with the value of a `binding` in force: the definition was skipped. It asks `global_beneath_bindings` now. Found by a game whose packed version died while loading. `defonce`
+asks `bound?`, which sees a `binding` too: not changed.
