@@ -71,7 +71,7 @@ dev-tools = ["toolchain"]
 # fallback and color emoji, via its bundled swash) into the monospace cell grid.
 # The display *protocol* is unchanged Brood data (render ops); these just paint it
 # to a window instead of a terminal. See src/host/gui.rs and std/tool/observer.blsp's `(observe)`.
-gui = ["dep:bcdec_rs", "dep:winit", "dep:softbuffer", "dep:cosmic-text", "dep:swash", "dep:skrifa", "clipboard"]
+gui = ["dep:wayland-client", "dep:wayland-backend", "dep:wayland-protocols", "dep:bcdec_rs", "dep:winit", "dep:softbuffer", "dep:cosmic-text", "dep:swash", "dep:skrifa", "clipboard"]
 # Audio output (the `audio-beep` builtin), via `rodio`. OPT-IN and independent of
 # `gui` on purpose: rodio→cpal links `libasound.so.2` as a hard runtime dependency
 # on Linux, so a `gui` build that pulled it in would refuse to start on a box
@@ -419,6 +419,14 @@ wasmtime-wasi = { version = "52", default-features = false, features = ["p2"], o
 # `atexit` the GPU window's exit gate registers. Already in the dependency tree (transitive).
 [target.'cfg(any(unix, windows))'.dependencies]
 libc = "0.2"
+
+# When a window's pictures were seen, as a Wayland compositor tells it (ADR-1042): a queue of our
+# own on winit's connection. The versions winit itself is built on, so nothing new is compiled;
+# a winit that moves to another line of them takes these with it.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-client = { version = "0.31", optional = true }
+wayland-backend = { version = "0.3", optional = true, features = ["client_system"] }
+wayland-protocols = { version = "0.32", optional = true, features = ["client"] }
 
 # Windows: a Job Object per `os/cmd` / `os/spawn` child, so stopping it (C-g, a timeout, a
 # killed caller) stops every process it started — Windows's process group. Already in the

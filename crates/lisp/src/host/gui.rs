@@ -419,6 +419,55 @@ pub struct PresentSample {
     pub replaced: u32,
     /// the swapchain had no image: nothing was presented
     pub skipped: bool,
+    /// which picture of the window this is, counted from 1: what the system names it by when it
+    /// tells when it was seen
+    pub picture: u64,
+    /// when it was on the screen and who told (ADR-1042); `None` until told, and where no system
+    /// tells
+    pub seen: Option<(Seen, SeenBy)>,
+}
+
+/// What a system told of a picture that was handed to it (ADR-1042).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    /// It was on the screen from `at_ns`, on the clock of `[:presented t-ns]`.
+    At { at_ns: i64, refresh: Refresh },
+    /// It never was: another took its place, or the window was not to be seen.
+    Never,
+}
+
+/// How long a screen shows a picture before it can show the next.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refresh {
+    Every(u64),
+    /// No fixed time: the screen waits for its pictures, or the system does not know it.
+    Varies,
+}
+
+impl Refresh {
+    /// Of `ns`, 0 where a system says none is fixed.
+    pub fn of_ns(ns: u64) -> Refresh {
+        if ns == 0 {
+            Refresh::Varies
+        } else {
+            Refresh::Every(ns)
+        }
+    }
+}
+
+/// Who told when a picture was seen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SeenBy {
+    /// the desktop that puts the windows together
+    Compositor,
+}
+
+impl SeenBy {
+    pub fn name(self) -> &'static str {
+        match self {
+            SeenBy::Compositor => "compositor",
+        }
+    }
 }
 
 /// A window's last [`PresentLog::KEPT`] paints, newest last. Empty, and without a buffer, for
@@ -437,6 +486,20 @@ impl PresentLog {
             self.samples.pop_front();
         }
         self.samples.push_back(sample);
+    }
+
+    /// `picture` was `seen`, as `by` tells: put with its entry, where that is still kept.
+    pub fn tell(&mut self, picture: u64, seen: Seen, by: SeenBy) {
+        // (a refresh or two ago: from the newest back. One the swapchain had no image for was not
+        // handed over: what was asked for it is told of the next that was, which asked too)
+        if let Some(sample) = self
+            .samples
+            .iter_mut()
+            .rev()
+            .find(|sample| sample.picture == picture && !sample.skipped)
+        {
+            sample.seen = Some((seen, by));
+        }
     }
 
     /// The paints that ended after `since_ns` (`None`: every one kept), oldest first.

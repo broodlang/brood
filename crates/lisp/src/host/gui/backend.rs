@@ -35,6 +35,7 @@ mod render;
 mod rows;
 #[cfg(any(windows, test))]
 mod screen_beat;
+mod seen;
 #[cfg(test)]
 mod sound_tests;
 mod wheel;
@@ -737,6 +738,8 @@ struct Win {
     latency: Arc<Mutex<LatencyLog>>,
     /// Where each paint spent its time, kept while `present_events` (`gui-presents`, ADR-1028).
     present_clock: PresentClock,
+    /// Who tells when its pictures are seen, where the system does (ADR-1042).
+    seen: Option<Box<dyn seen::SeenSource>>,
     /// The frame's blinking caret and its clock (ADR-469), `None` when the frame on screen
     /// has no `[:cursor … blink]`: the window toggles it itself, between frames.
     caret_blink: Option<CaretBlink>,

@@ -1098,6 +1098,13 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                         w.screen_beat = screen_beat::beat_of(&w.window, w.screen_beat.take());
                     }
                 }
+                // (what has been told of earlier pictures, and this one asked for)
+                if let Some(source) = &mut w.seen {
+                    let by = source.by();
+                    let log = w.present_clock.log();
+                    source.told(&mut |picture, seen| lock(&log).tell(picture, seen, by));
+                    source.ask(w.present_clock.next_picture());
+                }
                 // `reached_compositor`: whether a frame went out, what `[:presented t-ns]` reports.
                 // `split`: the GPU paint's phases, a skipped paint's too.
                 let (painted, reached_compositor, split): (

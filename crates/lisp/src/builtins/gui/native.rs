@@ -351,6 +351,23 @@ pub(in crate::builtins) fn gui_presents(args: &[Value], _: EnvId, heap: &mut Hea
         if entry.skipped {
             pairs.push((value::kw("skipped"), Value::boolean(true)));
         }
+        if let Some((seen, by)) = entry.seen {
+            use crate::host::gui::{Refresh, Seen};
+            match seen {
+                Seen::At { at_ns, refresh } => {
+                    pairs.push((value::kw("seen"), Value::int(at_ns)));
+                    pairs.push((
+                        value::kw("refresh"),
+                        match refresh {
+                            Refresh::Every(ns) => Value::float(ns as f64 / 1.0e6),
+                            Refresh::Varies => value::kw("varies"),
+                        },
+                    ));
+                }
+                Seen::Never => pairs.push((value::kw("never-seen"), Value::boolean(true))),
+            }
+            pairs.push((value::kw("seen-by"), value::kw(by.name())));
+        }
         maps.push(heap.map_from_pairs(pairs));
     }
     Ok(heap.alloc_vector(maps))
