@@ -659,6 +659,18 @@ fn handle_request(
             |doc, params| {
                 let a = &doc.analysis;
                 let offset = doc.offset(params.position);
+                // A name that is not the project's is refused here, before a new one is typed.
+                let local = matches!(
+                    a.scope.resolve_at(&a.cst, &doc.text, offset),
+                    Resolution::Defined {
+                        kind: BindingKind::Local,
+                        ..
+                    }
+                );
+                let name = workspace::symbol_at(&a.cst, &doc.text, offset)?;
+                if !local && !workspace::renameable(interp, docs, &params.text_document.uri, name) {
+                    return None;
+                }
                 rename::prepare_rename(&doc.text, &a.cst, &a.scope, &a.line_index, offset)
                     .map(PrepareRenameResponse::Range)
             },

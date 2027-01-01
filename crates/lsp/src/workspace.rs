@@ -19,6 +19,7 @@ use std::path::PathBuf;
 
 use brood::Interp;
 use brood::syntax::cst::{Node, NodeKind};
+use brood::syntax::scope::{global_refs_in, globals_in};
 use lsp_types::{Location, Range, TextEdit, Uri, WorkspaceEdit};
 
 use crate::Documents;
@@ -36,25 +37,26 @@ fn short_name(qualified: &str) -> &str {
     qualified.rsplit('/').next().unwrap_or(qualified)
 }
 
-/// One cross-file occurrence: where it is, and whether the *token* was written
-/// qualified (`ns/name`) — rename keeps the `ns/` prefix on those.
+/// One cross-file occurrence: where it is, and the `ns/` its *token* was written with
+/// (empty for a bare one) — rename keeps that prefix.
 struct Ref {
     uri: Uri,
     range: Range,
-    qualified: bool,
+    prefix: String,
 }
 
 /// Resolve `name` (at the cursor in `current`) to its qualified global, then
 /// collect every project occurrence that resolves to the **same** global:
-/// qualified `target` tokens (exact), plus bare `short` tokens in each file whose
-/// namespace/imports resolve `short` → `target`. Deduped by (file, range).
+/// every token, bare or qualified, that its own file's namespace and imports resolve to
+/// `target`. Deduped by (file, range). A qualified token is resolved too, not compared: in
+/// a named project `target` is `proj/shapes/area`, and what a file says is `shapes/area`
+/// (ADR-070, KI-510).
 fn collect(interp: &mut Interp, docs: &Documents, current: &Uri, name: &str) -> (String, Vec<Ref>) {
     let cur_text = docs
         .get(current)
         .map_or_default(|document| document.text.clone());
     let target = introspect::resolve_in_source(interp, &cur_text, name);
     let short = short_name(&target).to_string();
-    let target_qualified = target.contains('/');
 
     let mut out: Vec<Ref> = Vec::new();
     let mut seen = HashSet::new();
@@ -72,28 +74,23 @@ fn collect(interp: &mut Interp, docs: &Documents, current: &Uri, name: &str) -> 
             }
         };
         let (root, tree, index) = (&analysis.cst, &analysis.scope, &analysis.line_index);
-        let mut push = |span: brood::error::Span, qualified: bool, out: &mut Vec<Ref>| {
-            let range = index.range(&text, span);
-            if seen.insert((uri.clone(), range.start, range.end)) {
-                out.push(Ref {
-                    uri: uri.clone(),
-                    range,
-                    qualified,
-                });
+        // A same-named def in an unrelated namespace resolves elsewhere and is skipped.
+        for spelled in global_refs_in(tree, root, &text) {
+            if short_name(&spelled) != short
+                || introspect::resolve_in_source(interp, &text, &spelled) != target
+            {
+                continue;
             }
-        };
-        // Qualified `ns/name` tokens that *are* the target (exact identity).
-        if target_qualified {
-            for span in tree.references_to_global(root, &text, &target) {
-                push(span, true, &mut out);
-            }
-        }
-        // Bare `short` tokens — but only in a file that resolves `short` → target
-        // (its own ns defines it, or it `(:use …)`s the target's ns). A same-named
-        // def in an unrelated namespace resolves elsewhere and is skipped.
-        if introspect::resolve_in_source(interp, &text, &short) == target {
-            for span in tree.references_to_global(root, &text, &short) {
-                push(span, false, &mut out);
+            let prefix = spelled.strip_suffix(short.as_str()).unwrap_or("");
+            for span in tree.references_to_global(root, &text, &spelled) {
+                let range = index.range(&text, span);
+                if seen.insert((uri.clone(), range.start, range.end)) {
+                    out.push(Ref {
+                        uri: uri.clone(),
+                        range,
+                        prefix: prefix.to_string(),
+                    });
+                }
             }
         }
     }
@@ -115,10 +112,50 @@ pub fn references(
         .collect()
 }
 
+/// Can the project rename the global `name` at the cursor in `current`? Not one Brood ships
+/// or a dependency defines: the definition would keep its name, and every edited use would
+/// then name nothing. A name nobody defines yet may be renamed.
+pub fn renameable(interp: &mut Interp, docs: &Documents, current: &Uri, name: &str) -> bool {
+    let cur_text = docs
+        .get(current)
+        .map_or_default(|document| document.text.clone());
+    let target = introspect::resolve_in_source(interp, &cur_text, name);
+    let short = short_name(&target).to_string();
+    let mut files = HashSet::new();
+    for source in project_sources(interp, docs, current) {
+        files.extend(crate::uri_to_path(source.uri()));
+        let text = source.text();
+        let parsed;
+        let root = match source.analysis() {
+            Some(analysis) => &analysis.cst,
+            None => {
+                parsed = crate::analyze(text);
+                &parsed.cst
+            }
+        };
+        if globals_in(root, text).iter().any(|def| def.name == short)
+            && introspect::resolve_in_source(interp, text, &short) == target
+        {
+            return true;
+        }
+    }
+    if introspect::ships_with_brood(interp, &target) {
+        return false;
+    }
+    // What a macro defines (a record's accessor, an ability's operation) has no definition to
+    // find above; the image says which file it came from.
+    let canonical = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    introspect::source_location(interp, &target).is_none_or(|site| {
+        let site = canonical(&PathBuf::from(site.file));
+        files.iter().any(|file| canonical(file) == site)
+    })
+}
+
 /// A project-wide, namespace-aware rename `name` → `new_name`. A qualified
 /// occurrence keeps its namespace prefix (`observer/observe` → `observer/<new>`);
 /// a bare occurrence becomes the bare `<new>`. `None` if `new_name` isn't a valid
-/// bare Brood symbol or there's nothing to rename.
+/// bare Brood symbol, the name is not the project's ([`renameable`]), or there's nothing to
+/// rename.
 pub fn rename(
     interp: &mut Interp,
     docs: &Documents,
@@ -126,25 +163,16 @@ pub fn rename(
     name: &str,
     new_name: &str,
 ) -> Option<WorkspaceEdit> {
-    if !crate::rename::is_valid_symbol(new_name) {
+    if !crate::rename::is_valid_symbol(new_name) || !renameable(interp, docs, current, name) {
         return None;
     }
     let (target, refs) = collect(interp, docs, current, name);
     if refs.is_empty() {
         return None;
     }
-    // The namespace prefix to keep on qualified occurrences (e.g. `observer`).
-    let prefix = target
-        .strip_suffix(short_name(&target))
-        .unwrap_or("")
-        .to_string();
     let mut changes: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
     let push_edit = |r: Ref, new_bare: &str, changes: &mut HashMap<Uri, Vec<TextEdit>>| {
-        let new_text = if r.qualified {
-            format!("{prefix}{new_bare}") // `prefix` already ends in `/`
-        } else {
-            new_bare.to_string()
-        };
+        let new_text = format!("{}{new_bare}", r.prefix);
         changes.entry(r.uri).or_default().push(TextEdit {
             range: r.range,
             new_text,
@@ -440,6 +468,139 @@ mod tests {
             changes.keys().map(|u| u.as_str()).collect::<Vec<_>>()
         );
 
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// What a rename from `cursor` (a file and a name in it) writes, per file, in order.
+    fn renamed(
+        label: &str,
+        files: &[(&str, &str)],
+        cursor: (&str, &str),
+        new_name: &str,
+    ) -> Option<Vec<(String, Vec<String>)>> {
+        let dir = std::env::temp_dir().join(format!("brood_{label}_{}", std::process::id()));
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut interp = Interp::new();
+        introspect::load_tooling_image(&mut interp, &dir.display().to_string()).ok();
+        let uri_of = |path: &str| crate::path_to_uri(&dir.join(path).display().to_string());
+        let uri = uri_of(cursor.0).unwrap();
+        let text = std::fs::read_to_string(dir.join(cursor.0)).unwrap();
+        let mut docs = Documents::new();
+        docs.insert(uri.clone(), Document::new(text, 1));
+        let edit = rename(&mut interp, &docs, &uri, cursor.1, new_name);
+        let out = edit.map(|edit| {
+            let changes = edit.changes.unwrap();
+            let mut out: Vec<(String, Vec<String>)> = files
+                .iter()
+                .filter_map(|(path, _)| {
+                    let mut edits = changes.get(&uri_of(path)?)?.clone();
+                    edits.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
+                    let texts = edits.into_iter().map(|edit| edit.new_text).collect();
+                    Some(((*path).to_string(), texts))
+                })
+                .collect();
+            out.sort();
+            out
+        });
+        std::fs::remove_dir_all(&dir).ok();
+        out
+    }
+
+    const SHAPES: [(&str, &str); 4] = [
+        ("project.blsp", "(project :name \"geo\")\n"),
+        (
+            "src/land.blsp",
+            "(defmodule land)\n(defn area (plots) plots)\n(area 1)\n",
+        ),
+        (
+            "src/shapes.blsp",
+            "(defmodule shapes)\n(defn area (wide high) (* wide high))\n(area 1 2)\n",
+        ),
+        (
+            "src/use.blsp",
+            "(defmodule use-both (:use shapes))\n(area 1 2)\n(shapes/area 3 4)\n(land/area 5)\n\
+             (defn show (x) (io/puts (map inc x)))\n",
+        ),
+    ];
+
+    /// In a named project the global is `geo/shapes/area`; a file writes `shapes/area`.
+    /// Left out, that call names nothing once the definition is renamed.
+    #[test]
+    fn rename_reaches_the_qualified_uses_in_a_named_project() {
+        let want = Some(vec![
+            (
+                "src/shapes.blsp".to_string(),
+                vec!["surface".to_string(), "surface".to_string()],
+            ),
+            (
+                "src/use.blsp".to_string(),
+                vec!["surface".to_string(), "shapes/surface".to_string()],
+            ),
+        ]);
+        for (label, cursor) in [
+            ("qual_def", ("src/shapes.blsp", "area")),
+            ("qual_bare", ("src/use.blsp", "area")),
+            ("qual_full", ("src/use.blsp", "shapes/area")),
+        ] {
+            assert_eq!(renamed(label, &SHAPES, cursor, "surface"), want, "{label}");
+        }
+    }
+
+    /// Renaming what the project does not define edits the uses and leaves the definition.
+    #[test]
+    fn rename_refuses_a_name_the_project_does_not_define() {
+        for (label, name) in [
+            ("std_module", "io/puts"),
+            ("std_prelude", "map"),
+            ("std_builtin", "inc"),
+        ] {
+            assert_eq!(
+                renamed(label, &SHAPES, ("src/use.blsp", name), "renamed"),
+                None,
+                "{name}"
+            );
+        }
+    }
+
+    /// Nor what a dependency defines; the project's own accessor, which a macro defines and no
+    /// `def` names, still is its own.
+    #[test]
+    fn rename_tells_a_dependency_from_what_a_macro_here_defines() {
+        let files = [
+            (
+                "app/project.blsp",
+                "(project :name \"app\" :dependencies [[lib :path \"../lib\"]])\n",
+            ),
+            (
+                "app/src/app.blsp",
+                "(defmodule app (:use lib))\n(defrecord point (x y))\n(point-x (point 1 2))\n(lend 1)\n",
+            ),
+            ("lib/project.blsp", "(project :name \"lib\")\n"),
+            ("lib/src/lib.blsp", "(defmodule lib)\n(defn lend (x) x)\n"),
+        ];
+        let dir = std::env::temp_dir().join(format!("brood_dep_{}", std::process::id()));
+        for (path, text) in files {
+            let path = dir.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let mut interp = Interp::new();
+        introspect::load_tooling_image(&mut interp, &dir.join("app").display().to_string()).ok();
+        let uri = crate::path_to_uri(&dir.join("app/src/app.blsp").display().to_string()).unwrap();
+        let mut docs = Documents::new();
+        docs.insert(uri.clone(), Document::new(files[1].1.to_string(), 1));
+        let lend = introspect::resolve_in_source(&mut interp, files[1].1, "lend");
+        assert!(
+            introspect::source_location(&mut interp, &lend).is_some(),
+            "test premise: the dependency is loaded, as {lend}"
+        );
+        assert!(!renameable(&mut interp, &docs, &uri, "lend"));
+        assert!(renameable(&mut interp, &docs, &uri, "point-x"));
+        assert!(renameable(&mut interp, &docs, &uri, "not-written-yet"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -513,7 +513,11 @@ references and rename span every project file: `workspace.rs` gets the file set
 from `introspect::project_files` (the set `project-check/all-files` returns, the one
 `nest check` walks), preferring an open document's in-memory text over its
 on-disk copy, and unions `ScopeTree::references_to_global` over each. Rename
-emits a multi-file `WorkspaceEdit`. **Locals stay single-file** (routed to the
+emits a multi-file `WorkspaceEdit`. Each token, bare or qualified, is **resolved in its own
+file** and counts when it names the same global, so `(area 1 2)` and `(shapes/area 1 2)` are both
+found in a project whose global is `geo/shapes/area`. Rename, and the `prepareRename` before it,
+answer nothing for a name the project does not define: one Brood ships, or a dependency's.
+**Locals stay single-file** (routed to the
 cursor-keyed `references`/`rename` path), and with no project bootstrapped the
 set degrades to just the open buffer. This is the static, CST-level reference
 model ADR-031 keeps — *definitions* are image-based, *references* stay static

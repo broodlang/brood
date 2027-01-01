@@ -13,7 +13,8 @@
 //!   and the positional mapping would drift past that point;
 //! - a head that resolves to a **local** is skipped (we'd otherwise show an
 //!   unrelated global's params);
-//! - special forms / unknown names yield no `arglist`, so they're skipped.
+//! - special forms / unknown names yield no `arglist`, so they're skipped;
+//! - so is a definition: what follows `defmodule` or `defrecord` is a name, not an argument.
 
 use std::collections::HashMap;
 
@@ -100,7 +101,10 @@ fn walk(
         let name = head.text(text);
         if name == "defn" || name == "defn-" {
             hint_for_defn(node, text, index, range, sigs, out);
-        } else {
+        } else if !matches!(
+            name,
+            "def" | "def-" | "defmacro" | "defmodule" | "defrecord" | "defability" | "defdyn"
+        ) {
             hints_for_call(
                 interp, root, node, head, text, scope, index, range, cache, out,
             );
@@ -332,6 +336,14 @@ mod tests {
             "got: {:?}",
             labels(&hs)
         );
+    }
+
+    #[test]
+    fn what_a_definition_names_is_not_an_argument() {
+        let got = labels(&hints(
+            "(defmodule hinted)\n(defrecord point (x y))\n(def one (cons 1 nil))",
+        ));
+        assert_eq!(got, ["x:", "xs:"], "only the call inside is labelled");
     }
 
     #[test]

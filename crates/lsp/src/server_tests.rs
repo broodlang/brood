@@ -432,6 +432,16 @@ fn a_name_is_highlighted_offered_for_rename_and_found_by_symbol_search() {
     let offered: Option<PrepareRenameResponse> =
         serde_json::from_value(r.response_result.unwrap()).unwrap();
     assert_eq!(offered, None);
+    // …and on a name of Brood's own → nothing: it is not the project's to rename (KI-510).
+    let r = request(
+        &client,
+        6,
+        PrepareRenameRequest::METHOD,
+        position_params(0, 17),
+    );
+    let offered: Option<PrepareRenameResponse> =
+        serde_json::from_value(r.response_result.unwrap()).unwrap();
+    assert_eq!(offered, None);
 
     // workspace/symbol → a definition in a file with no `defmodule` is placed by the file's name.
     let r = request(

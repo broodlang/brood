@@ -16,6 +16,24 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-510 — ✅ FIXED 2027-01-01. Renaming in an editor left calls behind
+
+**Symptom.** In a project with a `:name`, the language server's rename of `area` edited the definition
+and every bare call, and not `(shapes/area 1 2)`, which then named nothing. Find-references left the
+same calls out. And a rename of `io/puts` was accepted: it edited the project's calls to `io/zz`.
+`nest rename` did the first of these right.
+
+**Cause.** The name under the cursor is resolved to its global, which in a named project has the
+project's name in front (`geo/shapes/area`, ADR-070), and qualified uses were found by comparing
+their text with that. No file writes it. Nothing asked whose name was being renamed.
+
+**Fix.** `workspace::collect` resolves each spelling in its own file, and keeps the prefix it was
+written with. `workspace::renameable` wants a definition in the project, or, for what a macro defines,
+a source file in it; `prepareRename` asks it too, so an editor says no before a new name is typed.
+
+**Guard.** Three tests in `crates/lsp/src/workspace.rs` and one assertion in `server_tests.rs`, each red
+with its part taken out. On the way: no more `mod:` hint on every `defmodule` line.
+
 ## KI-509 — ✅ FIXED 2027-01-01. The REPL warned about right definitions
 
 **Symptom.** At the prompt, `(defn down (n) (if (= n 0) 0 (down (- n 1))))` printed

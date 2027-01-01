@@ -5961,3 +5961,5 @@ passed over, as editors add their own.
 
 **2027-01-01: the REPL no longer warns about right definitions (KI-509).** `reflect/check` knows what the form it reads defines and guards, as the check of a file does: a function that calls itself is not unbound at its first definition, and a redefinition is measured by its own parameters. Found by driving the REPL on a terminal.
 **2027-01-01: a window takes a texture packed as BC7 (ADR-1040).** `%gui-texture-packed`, and `:texture-packed` of `gui-display`: a quarter of the card's memory. Where the card has no such format, and for the CPU painter, the blocks are unpacked.
+
+**2027-01-01: a rename from an editor reaches `shapes/area` too, and refuses what is not the project's (KI-510).** In a named project the language server compared qualified calls with the rooted name, which no file writes. Found by driving `brood-lsp` by hand over a small project.

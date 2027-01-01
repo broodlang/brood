@@ -334,6 +334,15 @@ fn in_file_context<T>(interp: &mut Interp, src: &str, query: impl FnOnce(&Heap) 
     out
 }
 
+/// Is the qualified global `name` one Brood ships — in its prelude, a builtin, or a module of
+/// its library, loaded or not? Such a name is not a project's to rename.
+pub fn ships_with_brood(interp: &Interp, name: &str) -> bool {
+    value::intern_existing(name).is_some_and(|sym| interp.heap.is_root_name(sym))
+        || name
+            .rsplit_once('/')
+            .is_some_and(|(module, _)| crate::builtins::is_embedded_module(module))
+}
+
 /// The `(:use …)` imports of the file `src` as `(bare, qualified)` pairs — for the
 /// LSP to offer imported names as **bare** completion candidates (and look up their
 /// docs via the qualified target), ADR-065 §6. Current-namespace defs aren't here:
