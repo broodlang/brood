@@ -5977,6 +5977,7 @@ game sodium, whose step is 16 cars, each a map of some 74 fields.
 - **`<` `>` `<=` `>=` `=` of three arguments** have a clause of their own, so a number between two others makes no list.
   The pairs, their order and a NaN's answer are the chain's: `tests/three_compared_test.blsp` passes on either.
 - **KI-513, KI-514:** `seq/pmap` monitors its workers; `Heap::footprint` counts a shared blob once. The soft memory
-  limit's line named a process with an impossible size, and after it nothing moved: the two are separate faults, and
-  the second chose the victim that the first then waited for. Guards: `tests/library_gaps_test.blsp`,
+  limit's line named a process with an impossible size, and after it nothing moved: two separate
+  faults. A worker stopped on purpose leaves the old `pmap` waiting; that it was what stood still in the game's build
+  is likely, and had not been shown when this was written. Guards: `tests/library_gaps_test.blsp`,
   `a_footprint_counts_shared_memory_once`.
