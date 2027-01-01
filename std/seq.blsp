@@ -604,7 +604,8 @@ walked inside; [[postwalk]] is the bottom-up twin.
   "`map`, with `(f x)` for every item running in its own process at once; the results come
 back in `coll`'s order as a list. For work that is expensive per item and independent
 across items — a parse per file, a request per host. A worker that raises re-raises here,
-in the caller, once every worker has reported. Each `x` is sent to its worker and each
+in the caller, once every worker is done; so does one that is stopped before it has answered
+(the memory limit, an `exit` from elsewhere), with the reason it died of. Each `x` is sent to its worker and each
 result sent back, so both cross a process boundary as copies (a pid or a closure in `x`
 travels as a handle; a view must be realised first).
 
@@ -614,18 +615,45 @@ travels as a handle; a view must be realised first).
         me (self)
         tag (ref)
         n (count items))
-    (doseq ([i x] (enumerate items))
-      (spawn (send me [:pmap tag i (try [:ok (f x)] (catch e [:raised e]))])))
-    (pmap-collect tag n 0 {})))
+    (let (watched (fold (enumerate items)
+                    {}
+                    (fn (watched [i x])
+                      (let ([_ watch] (spawn-monitor (send me
+                                                       [:pmap
+                                                         tag
+                                                         i
+                                                         (try [:ok (f x)] (catch e [:raised e]))])))
+                        (assoc watched watch i)))))
+      (pmap-collect tag watched n {}))))
 
-(defn- pmap-collect (tag n got acc)
-  ;; Gather `n` replies keyed by index, whatever order they arrive in, then read them out
-  ;; in order; a raised worker error is thrown here after every worker has reported, so
-  ;; no reply is left in the mailbox to surprise the next receive.
-  (if (= got n)
-    (map (range n) (fn (i) (let ([status v] (get acc i)) (if (= status :ok) v (throw v)))))
+(defn- pmap-collect (tag watched left got)
+  ;; Gather the workers' replies, keyed by index, until every worker is down, then read them
+  ;; out in order. `watched` is which item each monitor is of, `left` how many are not down
+  ;; yet. A worker's reply comes before its `:down`, so one that is down with no reply was
+  ;; stopped before it had any: waiting for replies alone, the caller waited for good. An
+  ;; error is thrown here after every worker is down, so neither a reply nor a `:down` is
+  ;; left in the mailbox to surprise the next receive.
+  (if (= left 0)
+    (map (range (count watched))
+      (fn (i) (let ([status v] (get got i)) (if (= status :ok) v (throw v)))))
     (receive
-      ([:pmap ^tag i r] (pmap-collect tag n (+ got 1) (assoc acc i r))))))
+      ([:pmap ^tag i r] (pmap-collect tag watched left (assoc got i r)))
+      ([:down watch _ reason] :when (contains? watched watch)
+        (let (i (get watched watch))
+          (pmap-collect tag
+            watched
+            (- left 1)
+            (if (contains? got i) got (assoc got i [:raised (pmap-stopped i reason)]))))))))
+
+(defn- pmap-stopped (i reason)
+  ;; What the caller raises for the worker of item `i`, dead of `reason` with no answer given:
+  ;; the error it died of where there is one, else an error that says so.
+  (match reason
+    ([:error e] e)
+    (_
+      (if (map? reason)
+        reason
+        (try (error "seq/pmap: the process of item " i " was stopped: " reason) (catch e e))))))
 
 (defn sample (seed:int coll:seqable -> (tuple any int))
   "Returns `[item next-seed]`: one uniformly random element of non-empty `coll` (list, vector, or a map read as its `[k v]` entries).
