@@ -459,7 +459,9 @@ static indexer survives only as the *fallback* when no image is available.
 
 ## The crate
 
-`crates/lsp` → a `brood-lsp` binary depending on the `brood` lib. This mirrors
+`crates/lsp` → a `brood-lsp` binary depending on the `brood` lib. It takes no
+options but `--version` and `--help`; an argument it does not know (editors add their own) is noted on stderr and
+passed over. This mirrors
 the existing `crates/lisp` + `crates/cli` + `crates/nest` split; a loose top-level
 `tools/` dir would break that pattern for no gain.
 

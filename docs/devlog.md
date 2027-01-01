@@ -5945,3 +5945,6 @@ token is found before the bump is committed; and what else is staged stays out o
 
 **2027-01-01: files reloaded together see each other's new names (KI-504).** A deploy of a new function and the file that uses it, by its bare name, said it had worked
 and left the name unbound in the running program.
+
+**2027-01-01: `brood-lsp --version` and `--help` answer.** The server read no arguments and waited for an editor whatever it was given. One it does not know is still
+passed over, as editors add their own.

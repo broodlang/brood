@@ -85,7 +85,39 @@ mod workspace_symbols;
 
 use line_index::LineIndex;
 
+const USAGE: &str = "The Brood language server. An editor starts it and speaks the Language Server
+Protocol to it over stdin and stdout; it does nothing by hand.
+
+Usage: brood-lsp [--stdio]
+
+  -V, --version  print the version and exit
+  -h, --help     print this and exit";
+
+/// What the arguments ask to have printed instead of serving, if anything.
+///
+/// One it does not know is said on stderr and passed over: an editor's client library adds its own
+/// (`--stdio`, `--clientProcessId=N`), and a server that refused them would not start.
+fn printed_answer(arguments: impl Iterator<Item = String>) -> Option<String> {
+    for argument in arguments {
+        match argument.as_str() {
+            "-V" | "--version" => {
+                return Some(format!("brood-lsp {}", brood::cli_support::VERSION_LINE));
+            }
+            "-h" | "--help" => return Some(USAGE.to_string()),
+            "--stdio" => {}
+            known if known.starts_with("--clientProcessId") => {}
+            unknown => eprintln!("brood-lsp: ignoring the argument '{unknown}'"),
+        }
+    }
+    None
+}
+
 fn main() -> Result<(), Box<dyn Error + Sync + Send>> {
+    if let Some(answer) = printed_answer(std::env::args().skip(1)) {
+        println!("{answer}");
+        return Ok(());
+    }
+
     // stdio transport: the editor launches us and talks JSON-RPC over the pipe. Our own
     // framing rather than `Connection::stdio()`: that reader allocates whatever
     // `Content-Length` a client sends, so one huge header would abort the server with an
