@@ -18,7 +18,7 @@
 (defn gn-hot (m) (get m :speed))
 (defn gn-by-value (m key) (get m key))
 (defn- gn-sum (m times total)
-  (if (= times 0) total (gn-sum m (- times 1) (+ total (check-allow :type-mismatch (gn-hot m))))))
+  (if (= times 0) total (gn-sum m (- times 1) (check-allow :type-mismatch (+ total (gn-hot m))))))
 
 ;; several names at once, so that they lie at different depths as the map grows
 (defn gn-four (m) [(get m :speed) (get m :offset) (get m :heading) (get m :missing)])
