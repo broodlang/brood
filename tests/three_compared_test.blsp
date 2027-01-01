@@ -36,10 +36,10 @@
     (assert= true (= [1 [2]] [1 [2]] [1 [2]])))
 
   (test "raise for what has no order, and only once they come to it"
-    (assert (tc-raises? (fn () (< 1 2 "three"))))
-    (assert (tc-raises? (fn () (<= "one" 2 3))))
-    (assert= false (< 2 1 "three"))
-    (assert= false (>= 1 2 "three")))
+    (assert (tc-raises? (fn () (check-allow :type-mismatch (< 1 2 "three")))))
+    (assert (tc-raises? (fn () (check-allow :type-mismatch (<= "one" 2 3)))))
+    (assert= false (check-allow :type-mismatch (< 2 1 "three")))
+    (assert= false (check-allow :type-mismatch (>= 1 2 "three"))))
 
   (test "four go on as they did"
     (assert= [true false true] [(< 1 2 3 4) (< 1 2 4 3) (<= 1 1 1 1)])))
