@@ -257,4 +257,19 @@ mod tests {
         beat.next(long);
         assert!(start.elapsed() < long);
     }
+
+    #[test]
+    fn the_last_refresh_is_told_without_waiting_and_not_of_a_screen_that_fell_silent() {
+        let (refresh, refreshes) = mpsc::channel::<()>();
+        let mut beat =
+            ScreenBeat::counted("screen".into(), move || refreshes.recv().is_ok()).unwrap();
+        assert!(beat.last().is_none());
+        let before = Instant::now();
+        refresh.send(()).unwrap();
+        beat.next(Duration::from_secs(20));
+        assert!(beat.last().is_some_and(|at| at >= before));
+        drop(refresh);
+        beat.next(Duration::from_secs(20));
+        assert!(beat.last().is_none());
+    }
 }
