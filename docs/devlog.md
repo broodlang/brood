@@ -5963,3 +5963,5 @@ passed over, as editors add their own.
 **2027-01-01: a window takes a texture packed as BC7 (ADR-1040).** `%gui-texture-packed`, and `:texture-packed` of `gui-display`: a quarter of the card's memory. Where the card has no such format, and for the CPU painter, the blocks are unpacked.
 
 **2027-01-01: a rename from an editor reaches `shapes/area` too, and refuses what is not the project's (KI-510).** In a named project the language server compared qualified calls with the rooted name, which no file writes. Found by driving `brood-lsp` by hand over a small project.
+
+**2027-01-01: `nest mcp` keeps its stdin from the code it evaluates (KI-511).** `(io/read-line)` in an `eval` took the client's next request. A server whose protocol is stdin now owns it (`%read-line-start` with `own`), a line that is not UTF-8 is answered, `check-source` says when a snippet does not parse, and a long answer is cut and says so. Found by driving the server by hand.

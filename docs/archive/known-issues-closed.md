@@ -16,6 +16,29 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-511 — ✅ FIXED 2027-01-01. `nest mcp` left an agent waiting for good
+
+**Symptom.** Found by sending `nest mcp` requests by hand:
+
+- `eval` of `(io/read-line)` answered with the text of the client's *next* request, and that request was
+  never answered. Left waiting by the watchdog's kill, the read took a later one.
+- One line that is not UTF-8 ended the server with an error trace and exit code 1.
+- `check-source` of `(first` answered `{"diagnostics": []}`, as it does for clean code.
+- `eval` of `(range 0 100000000)` was answered with 889 MB.
+
+**Cause.** `io/read-line` serves whoever asks, in order, and a stdio server's requests are on the same
+stdin. `std/tool/eval-server.blsp` had it written down as a thing its clients must live with. The read's
+error was not caught, the checker's empty list for a half-typed buffer was passed on, and nothing
+bounded what was printed.
+
+**Fix.** `%read-line-start` takes `own`: stdin is then that process's until it ends, and every other reads
+its end. Both servers read through `%read-own-line`, where a line that is not UTF-8 is `:not-text`, a
+parse error to the client. `check-source` reads the snippet first. `eval` answers with at most 50 000
+characters, and `cut` when that is not all.
+
+**Guard.** `crates/cli/tests/stdin_owner.rs`, two tests in `crates/nest/tests/mcp.rs`, three in
+`tests/mcp_test.blsp`; each part taken out turns one red.
+
 ## KI-510 — ✅ FIXED 2027-01-01. Renaming in an editor left calls behind
 
 **Symptom.** In a project with a `:name`, the language server's rename of `area` edited the definition

@@ -132,7 +132,7 @@ arg silently becoming `nil`.
 | | `%render` | any | The space-joined display forms of the arguments as one string (no output). The rendering half of `io/write`; Brood's print/println route the result through the dynamic `*out*` port. |
 | | `%write-out` | 1 | Write the ready string `s` to the current stdout sink — the active capture buffer (`with-out-str`) if set, else real stdout. The default `*out*` port. |
 | | `%write-err` | 1 | Write the ready string `s` to real stderr (never captured). The default `*err*` port. |
-| | `%read-line-start` | 0 | Read one line from stdin; returns the line as a string (trailing newline stripped) or nil at end of input. |
+| | `%read-line-start` | 0–1 | Ask for the next line of stdin; returns a token, and the line (nil at end of input) arrives as a message. With `own`, stdin is the calling process's until it ends. |
 | | `%read-all` | 1 | Parse every form in string s and return them as a list (the all-forms sibling of reflect/read-string). |
 | | `%read-first` | 1 | Parse and return the first form in string s, ignoring any trailing forms (the lenient sibling of reflect/read-string — for peeking a multi-form source's leading form, e.g. a file's (defmodule …) header). |
 | **Time** | `%now` | 0 | wall-clock milliseconds since the Unix epoch (integer); subtract two readings for elapsed time |

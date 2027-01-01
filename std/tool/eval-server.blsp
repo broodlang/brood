@@ -23,8 +23,7 @@
 ;;  - a process the evaluated code spawns inherits the request's capture, so its
 ;;    LATE prints (after the capture pops) are silently swallowed, never printed;
 ;;  - evaluated code CAN corrupt the channel deliberately — pop the capture with
-;;    `(%capture-take)` and print a decodable forged reply line, or steal the next
-;;    request with `(read-line)`. Clients must treat replies as advisory display
+;;    `(%capture-take)` and print a decodable forged reply line. Clients must treat replies as advisory display
 ;;    data (they are), skip lines that don't decode, and use UNIQUE, monotonic ids
 ;;    per session so a late or forged line can't be mis-attributed to a live request.
 
@@ -810,17 +809,20 @@ never as a dead server.
 ;; design, and a stop request sent during one would sit unread in the pipe until the thing
 ;; it was meant to abandon had finished.
 ;;
-;; So a READER process owns `read-line` and forwards each line, and the server selects
+;; So a READER process owns stdin (the code it evaluates reads its end) and forwards each line, and the server selects
 ;; between "a line arrived" and "the run I spawned finished". While a run is in flight
 ;; every request except a stop is QUEUED rather than answered: the session is one image,
 ;; the runner swaps globals under `%isolate`, and answering an eval in the middle of that
 ;; is the unsoundness this module's preamble already refuses to have.
 
 (defn- eval-server-reader (server)
-  (let (line (io/read-line))
+  (let (line (%read-own-line))
     (if (nil? line)
       (send server [:evsrv-eof])
-      (do (send server [:evsrv-line line]) (eval-server-reader server)))))
+      (do
+        ;; a line that is no text decodes to no request, and is skipped like any such line
+        (when (string? line) (send server [:evsrv-line line]))
+        (eval-server-reader server)))))
 
 (defn- evsrv-stop-run (state id)
   "Abandon the run in flight when `id` names it (or names nothing in particular), answering

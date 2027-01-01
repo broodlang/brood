@@ -57,11 +57,29 @@ carries the position and trace whatever was thrown."
       (throw (str tool ": " key " must be a string")))
     value))
 
+;; What one answer may hold, in characters: a few hundred items in full, and not the 889 MB
+;; that `(range 0 100000000)` was sent as.
+(def- *longest-answer* 50000)
+
+(defn- printed-answer (value)
+  "`value` as `eval` answers it: whole, or its first [[*longest-answer*]] characters and a word
+on the cut. The printer stops at the same count, so what would be dropped is not printed."
+  (let (text (binding (*print-length* *longest-answer*
+                       *print-string-length* *longest-answer*
+                       *print-level* nil)
+               (debug/pr-str-bounded value)))
+    (if (<= (count text) *longest-answer*)
+      {:value text}
+      {:value (string/substring text 0 *longest-answer*)
+       :cut (str "only the first "
+              *longest-answer*
+              " characters; evaluate the part you want, or file/spit the whole to a file")})))
+
 (defn eval-tool (args)
   "`eval` — evaluate `:source` in the session's global env. State persists
 across calls (hot reload, ADR-013): a `def` here is visible to the next call
-and to spawned processes. Returns `{:value pr-str-of-result}` on success and
-`{:error msg}` on failure; the dispatcher catches `throw`s, but a parse/eval
+and to spawned processes. Returns `{:value pr-str-of-result}` on success (a long one
+cut short, with `:cut` saying so) and `{:error msg}` on failure; the dispatcher catches `throw`s, but a parse/eval
 error inside the user expression surfaces here as the `:error` branch.
 
 **Unsandboxed by design.** `:source` runs with the full builtin set — `file/spit`,
@@ -74,7 +92,7 @@ process's OS user can; that process is the trust boundary.
   (let (src (string-arg args :source "eval"))
     ;; Evaluate *every* form and return the last value — so pasting a multi-form
     ;; block (a batch of `defn`s, say) runs all of them, not just the first.
-    (attempt (fn () {:value (pr-str (reflect/eval-string src))}) query-failed)))
+    (attempt (fn () (printed-answer (reflect/eval-string src))) query-failed)))
 
 ;; Cross-file shadow warnings involving `file`: the *qualified* names
 ;; (`ns/name`) this file defines that another
@@ -670,12 +688,14 @@ its owner namespace, whether it's derivable, and which types implement it. Retur
 (defn check-source-tool (args)
   "`check-source` — advisory type-check a source STRING (not the whole project),
 for iterating on a snippet before committing it to a file. Returns
-`{:diagnostics [{:line :col :message} …]}` — empty when clean or when `:source`
-doesn't parse (incomplete input). Backed by `check-string-structured`.
+`{:diagnostics [{:line :col :message} …]}`, empty when clean, or the reader's `{:error …}`
+when `:source` doesn't parse. Backed by `check-string-structured`.
 
     (mcp/check-source-tool {:source \"(defn f (x) (+ x \\\"a\\\"))\"})   ;~> {:diagnostics [{:line 1 :col 17 :message \"…\"}]}"
   (let (src (string-arg args :source "check-source"))
-    (attempt (fn () {:diagnostics (or (reflect/check-string-structured src) [])})
+    (attempt (fn ()
+               (reflect/read-all src)
+               {:diagnostics (or (reflect/check-string-structured src) [])})
       query-failed)))
 
 ;; ---- catalogue -------------------------------------------------------------
@@ -707,7 +727,7 @@ serves in its place, re-reading it on every fetch, so a `def` takes effect on th
 
     (map (mcp/tools) :name)   ;~> (\"eval\" \"load\" \"write\" …)"
   (list (tool "eval"
-          "Evaluate a Brood expression in the session's global environment. State persists across calls (hot reload — `def` mutates the runtime image, ADR-013)."
+          "Evaluate a Brood expression in the session's global environment. State persists across calls (hot reload — `def` mutates the runtime image, ADR-013). An answer over 50000 characters is cut short, and `cut` says so."
           {:source (string-of "Brood source to evaluate")}
           ["source"]
           eval-tool)
@@ -776,7 +796,7 @@ serves in its place, re-reading it on every fetch, so a `def` takes effect on th
       ["name"]
       ability-tool)
     (tool "check-source"
-      "Advisory type-check a source STRING (not the whole project) — for iterating on a snippet before writing it to a file. Returns {:diagnostics [{:line :col :message} ...]}, empty when clean. Complements `check` (whole project) and `eval` (which runs code without type advice)."
+      "Advisory type-check a source STRING (not the whole project) — for iterating on a snippet before writing it to a file. Returns {:diagnostics [{:line :col :message} ...]}, empty when clean, or {:error ...} when it does not parse. Complements `check` (whole project) and `eval` (which runs code without type advice)."
       {:source (string-of "Brood source to type-check")}
       ["source"]
       check-source-tool)

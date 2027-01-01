@@ -366,6 +366,9 @@ response map, nil for a notification (never answered), or `:exit`. The server's 
           {:jsonrpc "2.0" :id (get message :id) :result payload}
           {:jsonrpc "2.0" :id (get message :id) :error payload}))))
 
+(defn- parse-error (detail)
+  {:jsonrpc "2.0" :id nil :error {:code -32700 :message "Parse error" :data detail}})
+
 (defn respond (text server)
   "The reply to one message's JSON `text` (see [[handle]]) — text that is not JSON is
 answered `-32700` with a null id.
@@ -374,7 +377,7 @@ answered `-32700` with a null id.
   (let (decoded (try [:ok (json/decode text)] (catch e [:unparsed (error-message e)])))
     (if (= (first decoded) :ok)
       (handle (second decoded) server)
-      {:jsonrpc "2.0" :id nil :error {:code -32700 :message "Parse error" :data (second decoded)}})))
+      (parse-error (second decoded)))))
 
 ;; ---- transport: stdio -----------------------------------------------------------
 ;;
@@ -390,16 +393,17 @@ stdio server's `:emit`.
 
 (defn serve-stdio (server &optional (each-reply nil))
   "Serve `server` on stdin / stdout until the client hangs up or sends `exit`; answers
-0. `each-reply`, when given, is `(fn (reply server) -> [reply server])`, run on every reply
+0. Stdin is this process's for as long as it serves: a tool that reads it finds its end.
+`each-reply`, when given, is `(fn (reply server) -> [reply server])`, run on every reply
 before it is written: a server may carry a notice on it (`nest mcp`'s staleness warning).
 
     (mcp-server/serve-stdio {:catalogue (fn () []) :emit mcp-server/write-message})   ;~> 0 once stdin closes"
-  (let (line (io/read-line))
+  (let (line (%read-own-line))
     (cond
       (nil? line) 0
-      (string/blank? line) (serve-stdio server each-reply)
+      (and (string? line) (string/blank? line)) (serve-stdio server each-reply)
       else
-        (let (reply (respond line server))
+        (let (reply (if (string? line) (respond line server) (parse-error "the line is not UTF-8")))
           (cond
             (= reply :exit) 0
             (nil? reply) (serve-stdio server each-reply)

@@ -51,10 +51,10 @@ pub(super) fn register(primitives: &mut super::Primitives) {
     );
     primitives.def(
         "%read-line-start",
-        Arity::exact(0),
-        Sig::nullary(int),
-        &[],
-        "Ask the stdin reader thread for the next line; returns a token at once, and `[:stdin token line]` (nil at end of input) or `[:stdin-error token err]` arrives in this process's mailbox. Policy is the prelude `read-line`, which parks on the token (ADR-059).",
+        Arity::range(0, 1),
+        Sig::with_optional(vec![], vec![any], int),
+        &["&optional", "own"],
+        "Ask the stdin reader thread for the next line; returns a token at once, and `[:stdin token line]` (nil at end of input) or `[:stdin-error token err]` arrives in this process's mailbox. Policy is the prelude `read-line`, which parks on the token (ADR-059). With `own`, stdin is this process's from now until it ends: every other process is answered nil, and a line that is not UTF-8 arrives as `:not-text`.",
         read_line_start,
     );
     // `println` is Brood over `print` (std/prelude.blsp).
@@ -253,10 +253,17 @@ pub(super) fn stdin_tty(_: &[Value], _: EnvId, _: &mut Heap) -> LispResult {
 /// pool: every other process starved with nothing amiss on their side. One reader thread
 /// serialises requests in arrival order, which is also the only sensible sharing rule for
 /// a single line-oriented stream.
-pub(super) fn read_line_start(_: &[Value], _: EnvId, _: &mut Heap) -> LispResult {
+///
+/// A server whose protocol IS stdin asks with `own`: the stream is then its alone while it
+/// lives, and the code it evaluates finds stdin at its end instead of taking the client's
+/// next request for its input (KI-511).
+pub(super) fn read_line_start(args: &[Value], _: EnvId, _: &mut Heap) -> LispResult {
+    let own = crate::eval::truthy(arg(args, 0));
     let token = STDIN_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (sink, _cell) = crate::process::sink_pair(crate::process::self_pid());
-    stdin_reader_send(StdinReq { token, sink }).map_err(|e| {
+    let pid = crate::process::self_pid();
+    let (sink, _cell) = crate::process::sink_pair(pid);
+    let request = StdinReq { token, sink, own };
+    stdin_reader_send(pid, request).map_err(|e| {
         LispError::runtime(format!("io/read-line: cannot start the stdin reader: {e}"))
             .with_code(crate::error::error_codes::FILE_IO)
     })?;
@@ -266,18 +273,37 @@ pub(super) fn read_line_start(_: &[Value], _: EnvId, _: &mut Heap) -> LispResult
 struct StdinReq {
     token: i64,
     sink: crate::process::MailboxSink,
+    own: bool,
 }
 
 static STDIN_TOKEN: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
 
-/// The reader thread's request queue. `None` until the first `read-line`, and reset to
+/// Stdin's reader thread, and the process that owns the stream, if one asked to.
+struct StdinReader {
+    requests: Option<std::sync::mpsc::Sender<StdinReq>>,
+    owner: Option<u64>,
+}
+
+/// The reader thread's request queue. `requests` is `None` until the first `read-line`, and reset to
 /// `None` if the thread is ever gone, so a refused spawn (EAGAIN under thread pressure —
 /// KI-97 item 3) is retried by the next call rather than latched for the process's life.
-static STDIN_READER: std::sync::Mutex<Option<std::sync::mpsc::Sender<StdinReq>>> =
-    std::sync::Mutex::new(None);
+static STDIN_READER: std::sync::Mutex<StdinReader> = std::sync::Mutex::new(StdinReader {
+    requests: None,
+    owner: None,
+});
 
-fn stdin_reader_send(req: StdinReq) -> std::io::Result<()> {
-    let mut slot = crate::core::sync::lock(&STDIN_READER);
+fn stdin_reader_send(pid: u64, req: StdinReq) -> std::io::Result<()> {
+    let mut reader = crate::core::sync::lock(&STDIN_READER);
+    let owned_by_another = reader
+        .owner
+        .is_some_and(|owner| owner != pid && crate::process::is_alive(owner));
+    if owned_by_another {
+        let end = stdin_msg("stdin", req.token, crate::process::Message::Nil);
+        req.sink.emit(end);
+        return Ok(());
+    }
+    reader.owner = req.own.then_some(pid);
+    let slot = &mut reader.requests;
     if let Some(tx) = slot.as_ref() {
         match tx.send(req) {
             Ok(()) => return Ok(()),
@@ -285,11 +311,11 @@ fn stdin_reader_send(req: StdinReq) -> std::io::Result<()> {
             // cannot happen while the slot holds one — but a panic would). Restart it.
             Err(std::sync::mpsc::SendError(back)) => {
                 *slot = None;
-                return start_stdin_reader(&mut slot, back);
+                return start_stdin_reader(slot, back);
             }
         }
     }
-    start_stdin_reader(&mut slot, req)
+    start_stdin_reader(slot, req)
 }
 
 fn start_stdin_reader(
@@ -310,7 +336,7 @@ fn start_stdin_reader(
 fn stdin_reader_loop(rx: std::sync::mpsc::Receiver<StdinReq>) {
     use crate::process::Message;
     use std::io::BufRead;
-    for StdinReq { token, sink } in rx {
+    for StdinReq { token, sink, own } in rx {
         let mut line = String::new();
         let msg = match std::io::stdin().lock().read_line(&mut line) {
             Ok(0) => stdin_msg("stdin", token, Message::Nil),
@@ -319,6 +345,10 @@ fn stdin_reader_loop(rx: std::sync::mpsc::Receiver<StdinReq>) {
                     line.pop();
                 }
                 stdin_msg("stdin", token, Message::Str(line))
+            }
+            // The line has been read, so an owner can answer for it and go on to the next.
+            Err(e) if own && e.kind() == std::io::ErrorKind::InvalidData => {
+                stdin_msg("stdin", token, Message::Keyword(value::intern("not-text")))
             }
             Err(e) => {
                 let err = LispError::runtime(format!("io/read-line: {}", e))

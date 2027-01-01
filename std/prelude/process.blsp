@@ -529,6 +529,16 @@ order — so other mailbox messages stay queued while waiting (selective receive
     (let (tok (%read-line-start))
       (receive
         ([:stdin ^tok line] line)
+        ([:stdin-error ^tok e] (throw e)))))
+
+  (defn %read-own-line (-> (or nil string :not-text))
+    "`io/read-line` for a server whose protocol is stdin. From the first call until the
+calling process ends, stdin is that process's alone: any other, such as one evaluating
+code for a client, reads end of input instead of the client's next request. A line that
+is not UTF-8 is `:not-text`."
+    (let (tok (%read-line-start true))
+      (receive
+        ([:stdin ^tok line] line)
         ([:stdin-error ^tok e] (throw e))))))
 
 ;; Membership is `includes?` (value in a sequence, `(includes? coll x)`) and `contains?`

@@ -44,7 +44,7 @@ answer is not here, because the agent already has those.
 
 | Tool | Args | Returns | Why it needs the runtime |
 |---|---|---|---|
-| `eval`        | `{source}`                  | `{value}` or `{error}`                 | The point — iterate without restart; runs every form and returns the last value |
+| `eval`        | `{source}`                  | `{value}` or `{error}`; over 50 000 characters, `{value, cut}` | The point — iterate without restart; runs every form and returns the last value |
 | `load`        | `{file}`                    | `{ok, diagnostics, shadows}`           | Reload a `.blsp` into the live image, *and* check it: `diagnostics` are `check-file-structured` warnings (type/arity/unbound/non-tail-recursion); `shadows` flags qualified names another project file also defines |
 | `write`       | `{path, content}`           | `{ok, path, diagnostics, shadows}`     | Create/overwrite a project file *through* the image, not the raw filesystem: `path` is project-relative and sandboxed under the project root (absolute paths, `~`, `..` rejected); a `.blsp` file is loaded into the session and checked, so success carries `diagnostics`/`shadows` like `load` (failure is `{ok: false, error}`) |
 | `edit`        | `{path, old, new}`          | `{ok, path, diagnostics, shadows}`     | Exact-string replace in a project file (sandboxed like `write`; `old` must occur exactly once); a `.blsp` file is reloaded and checked, same result shape as `write`. `write` and `edit` refuse to leave a `.blsp` that read unreadable: nothing is written, and `{ok: false, error, line, col, hint}` gives the reader's message with the position in the NEW text (ADR-789) |
@@ -56,7 +56,7 @@ answer is not here, because the agent already has those.
 | `lookup`      | `{name}`                    | `{arglist, doc, type, source_location}`| Resolves prelude, project, macros uniformly; `type` is the checker's arrow signature (shared with LSP hover) |
 | `abilities`   | `{}`                        | `{abilities: [name]}`                  | List every ability (generic-function interface) in the image — the discovery entry point for `ability` |
 | `ability`     | `{name}`                    | `{ops, sealed, members, requires, owner, derivable, impls}` or `{error}` | Describe a dispatch point: its ops (with params, provided-default flag), sealed member set, `:requires` super-abilities, and which types implement it — read it before writing an `impl` |
-| `check-source`| `{source}`                  | `{diagnostics: [{line, col, message}]}`| Advisory type-check a source **string** (not the whole project) — iterate on a snippet before writing it to a file |
+| `check-source`| `{source}`                  | `{diagnostics: [{line, col, message}]}` or `{error}` (it does not parse) | Advisory type-check a source **string** (not the whole project) — iterate on a snippet before writing it to a file |
 | `macroexpand` | `{form, mode: "1"\|"all"}`  | `{expanded}`                           | Teaches the agent quasiquote/`when-let`/etc. |
 | `run-tests`   | `{}`                        | `{total, passed, failed, failed-assertions, ms, results}` | Structured, not GNU-line parsing |
 | `check`       | `{}`                        | `{diagnostics: [{file, line, col, message}]}` | Advisory type-check of the project, structured |

@@ -45,7 +45,7 @@ struct Session {
 
 /// Run `nest mcp` in `dir`, feed it `input` (raw lines) and close stdin; every stdout line
 /// must be JSON, which is the channel-purity assertion every case gets for free.
-fn serve_raw(dir: &Path, input: &str) -> Session {
+fn serve_raw(dir: &Path, input: &(impl AsRef<[u8]> + ?Sized)) -> Session {
     let mut child = Command::new(env!("CARGO_BIN_EXE_nest"))
         .arg("mcp")
         .current_dir(dir)
@@ -58,7 +58,7 @@ fn serve_raw(dir: &Path, input: &str) -> Session {
         .stdin
         .take()
         .unwrap()
-        .write_all(input.as_bytes())
+        .write_all(input.as_ref())
         .unwrap();
     let output = child.wait_with_output().expect("wait for nest mcp");
     let stdout = String::from_utf8_lossy_owned(output.stdout);
@@ -158,6 +158,43 @@ fn a_session_over_stdio_speaks_newline_delimited_json_rpc() {
     // notifications, and nothing after `exit`.
     assert_eq!(session.replies.len(), 6, "{:?}", session.replies);
     assert!(session.stdout.ends_with('\n'));
+}
+
+/// Stdin is the protocol's. Code a tool evaluates, or a process it leaves behind, reads its
+/// end; it used to be handed the client's next request, which was then never answered.
+#[test]
+fn evaluated_code_that_reads_stdin_leaves_the_requests_alone() {
+    let directory = project("stdin", &[]);
+    let session = serve(
+        &directory.path,
+        &[
+            call(1, "eval", json!({ "source": "(io/read-line)" })),
+            call(2, "eval", json!({ "source": "(+ 1 1)" })),
+            call(
+                3,
+                "eval",
+                json!({ "source": "(let (me (self)) (spawn (send me [:read (io/read-line)])) (receive ([:read line] line) (after 5000 :nothing)))" }),
+            ),
+            call(4, "eval", json!({ "source": "(+ 2 2)" })),
+        ],
+    );
+    assert_eq!(session.code, Some(0), "stderr: {}", session.stderr);
+    for (id, value) in [(1, "nil"), (2, "2"), (3, "nil"), (4, "4")] {
+        assert_eq!(tool_body(&session, id)["value"], value, "request {id}");
+    }
+}
+
+/// One line that is not UTF-8 is one bad message, not the end of the session.
+#[test]
+fn a_line_that_is_not_text_is_answered_and_the_session_goes_on() {
+    let directory = project("not-text", &[]);
+    let mut input = b"\xff\xfe{}\n".to_vec();
+    input.extend(format!("{}\n", request(1, "ping", json!({}))).into_bytes());
+    let session = serve_raw(&directory.path, &input);
+    assert_eq!(session.code, Some(0), "stderr: {}", session.stderr);
+    assert_eq!(session.replies.len(), 2, "{:?}", session.replies);
+    assert_eq!(session.replies[0]["error"]["code"], -32700);
+    assert_eq!(reply(&session, 1)["result"], json!({}));
 }
 
 #[test]

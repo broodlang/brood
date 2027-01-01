@@ -24,6 +24,22 @@
     (assert= {:value "42"} (mcp/eval-tool {:source "(def mcpt-q 41) (+ mcpt-q 1)"})))
   (test "a single form still works"
     (assert= {:value "5"} (mcp/eval-tool {:source "(+ 2 3)"})))
+  (test "an answer is whole up to 50000 characters, and past that cut and said to be"
+    ;; a string prints with its two quotes: 49998 characters is the longest whole one
+    (let (answer-of (fn (size)
+                      (mcp/eval-tool {:source (str "(string/repeat \"x\" " size ")")})))
+      (assert= (answer-of 49998) {:value (str "\"" (string/repeat "x" 49998) "\"")})
+      (let (cut (answer-of 49999))
+        (assert= (count (get cut :value)) 50000)
+        (assert (includes? (get cut :cut) "first 50000 characters"))))
+    (let (items (mcp/eval-tool {:source "(range 0 1000)"}))
+      (assert= items {:value (pr-str (range 0 1000))})))
+  (test "a huge answer is not printed first and cut after"
+    (let (started (os/now)
+          answer (mcp/eval-tool {:source "(range 0 10000000000)"}))
+      (assert= (count (get answer :value)) 50000)
+      (assert (string/starts-with? (get answer :value) "(0 1 2 3"))
+      (assert (< (- (os/now) started) 20000))))
   (test "a non-string :source is rejected (thrown for the dispatcher to catch)"
     (assert-error (mcp/eval-tool {:source 42})))
   (test "a parse error surfaces as :error, not a drop"
@@ -120,6 +136,10 @@
                        :diagnostics)))))
   (test "is clean for well-typed code"
     (assert= {:diagnostics []} (mcp/check-source-tool {:source "(+ 1 2)"})))
+  (test "a snippet that does not parse is an error, not a clean bill"
+    (let (answer (mcp/check-source-tool {:source "(defn f (x) (+ x 1)"}))
+      (refute (contains? answer :diagnostics))
+      (assert= (map/get-in answer [:error :code]) "E0002")))
   (test "a non-string :source is rejected"
     (assert-error (mcp/check-source-tool {:source 42}))))
 
