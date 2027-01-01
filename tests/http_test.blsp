@@ -583,6 +583,34 @@
       (is (< (- (os/now) began) 10000))
       (tcp/close sock))))
 
+(describe "http: a body cut short is refused, and no handler sees it"
+  :isolated (test "the client ended it: 400"
+    (let (sock (accepted-from (fn (client)
+                                (tcp/send client
+                                  "POST / HTTP/1.0\r\nContent-Length: 10\r\n\r\n01234")
+                                (tcp/close client)))
+          refusal (read-request sock))
+      (assert= 400 (when (not (bytes? refusal)) (get refusal :status)))
+      (tcp/close sock)))
+  (test "it stopped coming: 408, from the server"
+    (let (me (self)
+          limit http/*read-timeout-ms*)
+      (def http/*read-timeout-ms* 200)
+      (let (server (spawn (let (listener (listen 0))
+                            (send me [:port (tcp/local-port listener)])
+                            (serve-loop listener
+                              (fn (request)
+                                (send me [:handled (:body request)])
+                                (text-response "taken")))))
+            port (receive ([:port port] port) (after test/*wait-ms* 0))
+            client (tcp/connect "127.0.0.1" port))
+        (tcp/send client "POST / HTTP/1.0\r\nContent-Length: 10\r\n\r\n01234")
+        (let (answer (string/bytes-> (drain client)))
+          (def http/*read-timeout-ms* limit)
+          (is (includes? answer " 408 Request Timeout"))
+          (assert= :none (receive ([:handled body] body) (after 0 :none))))
+        (exit server :kill)))))
+
 (defn- drip (sock left)
   "Send a byte every 20 ms, `left` of them, and then the end of the head."
   (receive

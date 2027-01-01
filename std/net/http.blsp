@@ -30,7 +30,8 @@ request map to a response map. Includes request parsing, response rendering, a
 `router`, and static-file serving with MIME guessing. A handler may instead return
 a `stream-response` to keep the connection open and push over the live socket (the
 seam SSE / long-poll / chunked downloads build on). A request body is framed by
-`Content-Length` alone and capped by `http/*max-body-bytes*` (413 past it); a
+`Content-Length` alone, refused when it is cut short and capped by `http/*max-body-bytes*`
+(413 past it); a
 `Transfer-Encoding` is refused. A handler that raises answers 500. Plaintext only; pure
 Brood."
   (:use file))
@@ -126,14 +127,12 @@ Brood."
                 (http-refusal 413
                   (str "the body is over the server's limit of " http/*max-body-bytes* " bytes"))
               (>= (count rest) length) (bytes/append head rest)
-              ;; a body cut short is handed on as far as it came
+              ;; a body cut short is refused: a handler cannot tell half an upload from a whole one
               else
-                (bytes/append head
-                  rest
-                  (match (tcp/read-n sock (- length (count rest)) {:timeout-ms *read-timeout-ms*})
-                    ([:closed got] got)
-                    ([:timeout got] got)
-                    ([wanted surplus] (bytes/append wanted surplus))))))))))
+                (match (tcp/read-n sock (- length (count rest)) {:timeout-ms *read-timeout-ms*})
+                  ([:closed _] (http-refusal 400 "the body ended before its Content-Length"))
+                  ([:timeout _] (http-refusal 408 "the rest of the body did not come"))
+                  ([wanted surplus] (bytes/append head rest wanted surplus)))))))))
 
 (defn read-request (sock:socket -> any)
   "Read one HTTP request from `sock` (owned by the calling process): the head
@@ -142,7 +141,8 @@ the raw request as a `bytes` value, nil if the peer closed without sending a who
 head, or — for a request the server will not read — the refusal `response` to answer
 it with: 413 for a body over `http/*max-body-bytes*`, 431 for a head over
 `http/*max-head-bytes*`, 400 for a head that is not UTF-8, a first line that is not a
-request line, or a `Content-Length` that is not one non-negative integer, and 501 for
+request line, a `Content-Length` that is not one non-negative integer, or a body that ends
+before it, 408 for a body that stops coming for `http/*read-timeout-ms*`, and 501 for
 `Transfer-Encoding` (400 beside a `Content-Length`), which this server does not decode.
 
 The socket must be in **binary mode** (the server sets it once, for the
