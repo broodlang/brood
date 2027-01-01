@@ -169,6 +169,10 @@ pub(super) fn build_window(
     renderer.set_text_contrast(defaults.text_contrast);
     renderer.set_ligatures(defaults.ligatures);
     let inner = window.inner_size();
+    let seen = spec
+        .present_events
+        .then(|| seen::source_of(&window))
+        .flatten();
     let millihertz = refresh_millihertz(&window);
     let period = period_of(millihertz);
     Ok(Win {
@@ -204,6 +208,7 @@ pub(super) fn build_window(
         draw_input: None,
         latency: Arc::default(),
         present_clock: PresentClock::default(),
+        seen,
         zones: Vec::new(),
         shape: None,
         busy_check: None,

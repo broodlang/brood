@@ -3,6 +3,8 @@
 
 use super::*;
 use crate::host::gui::{PresentLog, PresentSample};
+#[cfg(test)]
+use crate::host::gui::{Refresh, Seen, SeenBy};
 
 /// The frame a window has been handed and has not painted yet.
 #[derive(Clone, Copy, Debug)]
@@ -20,6 +22,8 @@ pub(super) struct PresentClock {
     replaced: u32,
     /// The GUI thread's `run_delay_ns` at the last entry.
     waited_ns: Option<u64>,
+    /// The paints so far, by which each is named.
+    pictures: u64,
     log: Arc<Mutex<PresentLog>>,
 }
 
@@ -33,6 +37,11 @@ impl PresentClock {
         if self.handed.replace(handed).is_some() {
             self.replaced += 1;
         }
+    }
+
+    /// The number of the paint that comes next.
+    pub(super) fn next_picture(&self) -> u64 {
+        self.pictures + 1
     }
 
     /// A paint ended at `ended`: its entry goes into the log. `reached_compositor` is false for
@@ -58,7 +67,10 @@ impl PresentClock {
                 .map(|(now, before)| now.saturating_sub(before) / 1000),
             replaced: self.replaced,
             skipped: !reached_compositor,
+            picture: self.next_picture(),
+            seen: None,
         };
+        self.pictures += 1;
         self.waited_ns = waited_ns;
         if reached_compositor {
             self.handed = None;
@@ -155,6 +167,35 @@ mod tests {
         let seen = entries(&clock, None);
         assert_eq!((seen[0].replaced, seen[0].begun_us), (2, Some(1_000)));
         assert_eq!(seen[1].replaced, 0);
+    }
+
+    /// What the system tells of a picture, later, is with that picture; of one that is not kept,
+    /// or never was, it is nowhere.
+    #[test]
+    fn a_picture_is_told_when_it_was_seen() {
+        let start = Instant::now();
+        let after = |ms: u64| start + Duration::from_millis(ms);
+        let mut clock = PresentClock::default();
+        for ms in [0, 16, 33] {
+            assert_eq!(clock.next_picture(), ms / 16 + 1);
+            clock.painted(after(ms), after(ms + 5), None, true, None);
+        }
+        let seen = Seen::At {
+            at_ns: present_ns(after(20)),
+            refresh: Refresh::Every(16_666_667),
+        };
+        lock(&clock.log).tell(1, seen, SeenBy::Compositor);
+        lock(&clock.log).tell(3, Seen::Never, SeenBy::Compositor);
+        lock(&clock.log).tell(9, seen, SeenBy::Compositor);
+        let entries = entries(&clock, None);
+        assert_eq!(
+            entries.iter().map(|entry| entry.seen).collect::<Vec<_>>(),
+            vec![
+                Some((seen, SeenBy::Compositor)),
+                None,
+                Some((Seen::Never, SeenBy::Compositor))
+            ]
+        );
     }
 
     /// A paint without a swapchain image is in the log as skipped, and its frame is still owed.
