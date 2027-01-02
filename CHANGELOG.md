@@ -4,6 +4,87 @@ All notable changes to the Brood toolchain (`brood`, `nest`, `brood-lsp`) are
 recorded here. Versions follow [semver](https://semver.org); the full
 engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
+## v0.62.0 — deploy into a running program and take it back, opaque records, failures that are not branched on
+
+### What an existing program has to change
+
+`nest check` finds most of these, and an old name is an error that says the new one.
+
+- **A search that finds nothing answers `nil`**, where it answered `-1`: `index-of`, `string/last-index-of`,
+  `bytes/index-of` and `seq/index-where`. An index is true, 0 included, so `(when (index-of text "x") …)` now says what
+  it reads as. `(< i 0)` and `(+ i 1)` on a search that failed raise; `(= i -1)` is a finding of `nest check`. (ADR-1015)
+- **Branching on a failure is an error.** `if`, and with it `when`, `cond`, `and`, `or`, `not` and a predicate for
+  `seq/filter`, raise on a failure instead of taking it for true: `(or (parse text) 0)` handed on the failure as if it
+  were the number. Ask `failure?`. (ADR-1012)
+- **Three calls that answered wrongly in silence are errors:** `(assoc m :k)` without a value, `index-of` or `includes?`
+  on a map, and a `let` that names a dynamic variable (`binding` is what reaches it). `(cons 1 [2 3])` is the list
+  `(1 2 3)`. (ADR-1013)
+- **`deftype` is `type-alias`.** It names a type and makes none; `defrecord` makes one. (ADR-1019)
+- **`sig!` is gone.** `:enforced` after a function's parameters, or in its `sig`, has its types checked at every call.
+  (ADR-1021)
+- **`defmulti` and `defmethod` are gone.** An ability looks at several arguments with
+  `(defability Blend :dispatch [0 1] …)`. (ADR-1022)
+- **`<`, `<=`, `math/min` and `math/max` compare a float with an exact number by their values**, as `sort` does. The float
+  `0.1` is a little more than a tenth, so `(<= 0.1 0.1M)` is false. (ADR-1034)
+- **A `(?` that opens no group raises** in a regular expression: lookaround, `(?m)` and a malformed group name matched
+  nothing and said nothing. `regex/problem` says what is wrong with a pattern somebody is typing. (ADR-1011)
+- **A map, a set and a record are printed in key order**, by `pr-str`, `str`, the REPL and `json/encode`. A test that
+  compares printed maps may need its text again. The order `keys` and `map` walk in is not specified, as before. (ADR-1016)
+- **The HTTP server refuses a body that is cut short**, 400 when it ends early and 408 when it stops coming. The handler
+  saw it as if it were whole. In the client, an answer that stops short is a failure.
+- **`nest new` asks before it overwrites a file, and `nest publish` before it sends what git does not have.** In a script
+  both answer no: `--allow-dirty` publishes all the same. (ADR-1038, ADR-1039)
+- **`std/sdf` is gone**, the native evaluator of signed-distance shapes. (ADR-1037)
+- **Linked nodes upgrade together:** 0.62 and 0.61 refuse each other, as any two minor versions do. The first start of a
+  project makes its startup image again.
+
+### Added
+
+- **`nest deploy NAME`** checks the project and loads what changed into the program started with `nest run --name NAME`.
+  The servers it touches pause, change their state through `code-change`, and go on; no message is lost. It names the
+  changes only a restart takes. **`nest deploy NAME --undo`** takes the last deploy back, a server's state through its
+  `downgrade` clause. (ADR-1024, ADR-1025, ADR-1043)
+- **A reload is all or nothing:** a file that raises while it loads changes nothing, and a function deleted from a file is
+  gone from the program. (ADR-1018)
+- **`(defrecord account (…) :opaque)`**, a value only its own module can build and look into. (ADR-1026)
+- **A named `let` is a local loop:** `(let go (index 0) … (go (inc index)))`. (ADR-1017)
+- **A type alias can have parameters:** `(type-alias (tree ?A) …)`. (ADR-1023)
+- **`math/mod` takes any two numbers**, not integers alone. (ADR-1027)
+- **`nest check --explain`** says under a finding about types who declares what was wanted, and how the value got the type
+  it has. (ADR-1044)
+- **`nest check` knows more:** a `=` that can never be true (ADR-1014), and the type of the impl a call of an ability's op
+  runs (ADR-1045).
+- **Windows:** `gui/presents` says where each paint's time went and when its picture was on the screen (ADR-1028,
+  ADR-1042), the screens there are can be listed and full screen put on one of them, and a texture can be packed as BC7, a
+  quarter of the card's memory (ADR-1040).
+
+### Faster and smaller
+
+- **The large parts of a startup image are packed**, to about a third of the disk; `./configure
+  --without-image-compression` leaves them plain. (ADR-1041)
+- **Native loops keep their values in registers** and read their facts once (ADR-1008), and exact arithmetic is answered
+  without a call.
+- **Discarded shared data is collected on its own**, without moving code, and the collector works harder as a memory limit
+  comes near, so a program is not stopped for what it had already let go of. (ADR-1031, ADR-1033)
+
+### Fixed
+
+- **With `:frames-in-flight 2` a key waited for the graphics card**, up to a whole frame, in every window of the program.
+  It reaches the program at once now, and its frame the screen about one frame sooner. (ADR-1046)
+- **A damaged startup image could be read as if it were whole.** Each part has a checksum; a damaged image is made again,
+  or named and deleted. (KI-513)
+- **Native code:** wrong answers, aborts and lost parallelism found by the fuzzers and by use (KI-436, 439, 440, 442, 444,
+  446, 476, 477, 481, 487, 496, 508).
+- **Packages:** a `:path` dependency of a dependency, a module in a folder of one, and `nest native build` with either
+  (KI-499, KI-500).
+- **A full graphics card no longer ends every window**: the app is told which texture had no room. (KI-485)
+- **The HTTP client sends a request again only when none of it was written**, and holds every response of a kept
+  connection to the size limit (KI-484).
+- **`nest mcp`, `brood-lsp` and the REPL:** renames and callers reach every spelling of a name, and what they answer is
+  cut, named or refused where it hung or misled (KI-509 to KI-512).
+
+The full list is in [`docs/devlog.md`](docs/devlog.md) and [`docs/known-issues.md`](docs/known-issues.md).
+
 ## v0.61.0 — Linux binaries for glibc 2.39, registry rows that reload their readers, named fn frames
 
 **Fixed: the Linux x86_64 release starts on Ubuntu 24.04 and Debian 13 again.** v0.60.0's was built on
