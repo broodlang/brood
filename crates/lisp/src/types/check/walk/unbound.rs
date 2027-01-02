@@ -77,7 +77,7 @@ pub(super) fn unbound_msg(nm: &str) -> String {
     if let Some(hint) = crate::renames::rename_hint(nm) {
         msg.push_str(&hint);
     }
-    if let Some(hint) = crate::eval::foreign_construct_hint(nm) {
+    if let Some(hint) = crate::eval::unbound_construct_hint(nm) {
         msg.push_str(" — ");
         msg.push_str(hint);
     }

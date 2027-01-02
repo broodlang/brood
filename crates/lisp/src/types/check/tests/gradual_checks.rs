@@ -71,6 +71,23 @@ fn lambda_is_retired_and_hints_at_fn() {
     );
 }
 
+#[test]
+fn a_foreign_name_inside_a_module_gets_its_hint() {
+    // A bare name in a module is reported qualified: `brakes/loop` had no hint at all.
+    let hint = crate::eval::foreign_construct_hint("loop").expect("a hint for `loop`");
+    assert!(
+        hint.contains("(fn go (i)"),
+        "the named `fn` is shown: {hint}"
+    );
+    assert_eq!(crate::eval::unbound_construct_hint("loop"), Some(hint));
+    assert_eq!(
+        crate::eval::unbound_construct_hint("brakes/loop"),
+        Some(hint)
+    );
+    assert_eq!(crate::eval::unbound_construct_hint("brakes/lap"), None);
+    assert_eq!(crate::eval::unbound_construct_hint("/"), None);
+}
+
 /// Every piece of code a foreign-name hint quotes is code of today's language. Hand-picked
 /// assertions let `(any? pred coll)`, `even?` and `seq/lremove` stand after the functions moved.
 /// The names are read off the table's own arms, so a new hint is held to it as well.
