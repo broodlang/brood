@@ -117,12 +117,26 @@ pub struct Finding {
     pub pos: Option<Pos>,
     pub lint: Lint,
     pub message: String,
+    /// Where its types come from, a line each; empty unless asked for
+    /// ([`explain`](crate::types::check::explain)).
+    pub explanation: Vec<String>,
 }
 
 impl Finding {
     /// A finding of category `lint` at `pos`.
     pub fn new(lint: Lint, pos: Option<Pos>, message: String) -> Finding {
-        Finding { pos, lint, message }
+        Finding {
+            pos,
+            lint,
+            message,
+            explanation: Vec::new(),
+        }
+    }
+
+    /// The finding with where its types come from.
+    pub(super) fn explained(mut self, explanation: Vec<String>) -> Finding {
+        self.explanation = explanation;
+        self
     }
 
     /// The `(pos, message)` pair the tuple-shaped entry points return.

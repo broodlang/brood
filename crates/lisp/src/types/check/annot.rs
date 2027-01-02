@@ -744,7 +744,7 @@ fn sealed_members_ty_unlogged(members: &[String]) -> Option<Ty> {
 /// registered record ends in that segment: two modules may each define `pt`, and choosing
 /// between them would produce a *wrong* type where declining produces a missing one. Sound,
 /// not complete — the ADR-181 discipline.
-fn record_ty(heap: &Heap, name: &str) -> Option<Ty> {
+pub(super) fn record_ty(heap: &Heap, name: &str) -> Option<Ty> {
     let id = record_id_for(name)?;
     // An opaque record's fields are its module's (ADR-1026): the name says which it is only.
     if is_opaque_id(&id) {

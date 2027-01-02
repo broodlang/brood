@@ -502,6 +502,8 @@ never a false positive.
   bounds syntax: naming the ability (or intersecting several) *is* the bound, checked at every
   call site. An *open* ability is permissive (`any`) — its late impls may cover any value, so
   no argument is soundly rejectable on the type; the safety falls to the op call site below.
+- ✅ **Op results by impl** (`check/op_results.rs`, ADR-1045). A call of an op whose dispatched
+  argument has a known kind is typed by reading that impl's body under the call's arguments.
 - ✅ **Missing-impl warning at ability call sites** (`check/protocol.rs`,
   `check_ability_calls`). Where the checker can determine an argument's dispatch
   identity *statically* — a literal's `type-of` kind, a direct `defrecord`

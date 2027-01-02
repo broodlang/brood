@@ -393,6 +393,17 @@ impl Ty {
         Some(&self.single()?.fields.as_deref()?.fields)
     }
 
+    /// The names of every record this type may be, when each of its terms says which
+    /// (`:__id__`, ADR-031). `None` when one does not, or is no record.
+    pub(crate) fn nominal_ids(&self) -> Option<BTreeSet<Symbol>> {
+        let mut ids = BTreeSet::new();
+        for term in self.terms_vec() {
+            let (id, _) = term.record_fields()?.get(&value::intern("__id__"))?;
+            ids.extend(id.as_lit()?);
+        }
+        Some(ids)
+    }
+
     /// The type a `(get r k)` yields on this record type, or `None` when there is no
     /// answer to give. Unlike [`Ty::record_fields`] this answers for **every** key: an
     /// undeclared key on a closed record is `nil` (it is absent), which is what lets a

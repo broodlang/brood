@@ -5977,3 +5977,7 @@ passed over, as editors add their own.
 **2027-01-01: a damaged startup image is noticed (KI-513).** One wrong byte in one changed a number in a program's data. Each part of an image has a checksum now (format v16), and a damaged image is made again. Found by damaging one by hand, after packing them (ADR-1041).
 
 **2027-01-02: `nest deploy NAME --undo` takes the last deploy back (ADR-1043).** The program loads what the files held before, and a `defserver`'s state goes back through a new `downgrade` clause. When one server has no way back, nothing is undone.
+
+**2027-01-02: `nest check --explain` (ADR-1044).** Under each finding about a type: who declares what was wanted, and how the value got the type it has, back through names and calls.
+
+**2027-01-02: a call of an ability's op has the type of the impl it runs (ADR-1045).** `(area (square 2))` is an int where `area` is declared a number, and an op with no declared result is no longer read as anything. The last open point of the type review.

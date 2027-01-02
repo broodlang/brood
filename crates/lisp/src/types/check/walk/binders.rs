@@ -480,17 +480,20 @@ pub(super) fn check_fn_seeded(
             && !g.consistent_with_mode(s.ret.clone(), ctx.strict())
             && !ctx.is_suppressed(crate::types::check::ctx::SUPPRESS_TYPE_MISMATCH)
         {
-            out.push(Finding::new(
-                Lint::TypeMismatch,
-                heap.form_pos_only(ret_form),
-                format!(
-                    "{}declared return type {} but the body yields {}{}",
-                    who,
-                    crate::types::check::annot::display_ty(&s.ret),
-                    crate::types::check::annot::display_ty(&g.bound),
-                    crate::types::check::walk::inclusion_reason(&g, &s.ret, "the body's"),
-                ),
-            ));
+            out.push(
+                Finding::new(
+                    Lint::TypeMismatch,
+                    heap.form_pos_only(ret_form),
+                    format!(
+                        "{}declared return type {} but the body yields {}{}",
+                        who,
+                        crate::types::check::annot::display_ty(&s.ret),
+                        crate::types::check::annot::display_ty(&g.bound),
+                        crate::types::check::walk::inclusion_reason(&g, &s.ret, "the body's"),
+                    ),
+                )
+                .explained(crate::types::check::explain::result(heap, ret_form, &scope)),
+            );
         } else if ctx.strict()
             && !s.ret.is_any()
             && g.dynamic

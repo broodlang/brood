@@ -297,7 +297,7 @@ fn head_is(items: &[Value], name: &str) -> bool {
 
 /// The name of a symbol `Value` (and of a keyword, whose inner is a symbol), or
 /// `None` otherwise.
-fn sym_name(v: Value) -> Option<String> {
+pub(super) fn sym_name(v: Value) -> Option<String> {
     match v {
         Value::Sym(s) | Value::Keyword(s) => Some(value::symbol_name(s)),
         _ => None,
@@ -368,7 +368,7 @@ fn record_ctor_id(heap: &Heap, form: Value) -> Option<String> {
 
 /// What an impl is registered for, as one name: its id, or for an ability that dispatches on
 /// several arguments the vector of them as written.
-fn impl_key_name(heap: &Heap, key: Value) -> Option<String> {
+pub(super) fn impl_key_name(heap: &Heap, key: Value) -> Option<String> {
     sym_name(key).or_else(|| key_ids(heap, Some(key)).map(|ids| spelled_key(&ids)))
 }
 
@@ -617,6 +617,8 @@ pub(super) struct AbilityInfo {
     op_fns: HashMap<value::Symbol, (String, String)>,
     ctors: HashMap<value::Symbol, String>,
     impls: HashSet<(String, String, String)>,
+    /// The impls themselves, for what a call of an op returns.
+    impls_of: super::op_results::Impls,
     defaults: HashSet<(String, String)>,
     /// ability name → its declared op names (for the sealed-exhaustiveness check).
     abilities: HashMap<String, Vec<String>>,
@@ -649,6 +651,9 @@ pub(super) struct AbilityInfo {
 impl AbilityInfo {
     pub(super) fn is_empty(&self) -> bool {
         self.op_fns.is_empty()
+    }
+    pub(super) fn impls_of(&self) -> &super::op_results::Impls {
+        &self.impls_of
     }
     /// Whether some `impl` — this file's or a loaded module's — provides `ability`'s `op`
     /// for dispatch id `id` (a `:default` does not count, as for `:sealed`).
@@ -776,6 +781,7 @@ pub(super) fn build_ability_info_visible(
         op_fns,
         ctors,
         impls,
+        impls_of: super::op_results::Impls::of_file(heap, expanded),
         defaults,
         abilities,
         op_ret,
@@ -1676,7 +1682,7 @@ fn joint_missing_warning(ability: &str, op: &str, key: &[String]) -> String {
 }
 
 /// `[:int :shop/usd]`, as an `impl`'s key is written.
-fn spelled_key(key: &[String]) -> String {
+pub(super) fn spelled_key(key: &[String]) -> String {
     let ids: Vec<String> = key.iter().map(|id| format!(":{id}")).collect();
     format!("[{}]", ids.join(" "))
 }

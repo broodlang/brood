@@ -122,6 +122,15 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Load, to a fixpoint, every module a LOADED module's function bodies name with a qualified reference — the ADR-340 materialisation a check performs on demand, run once up front. `nest check` calls it after requiring the listed files' closures and before checking any file, so every file is checked against ONE heap state instead of whichever modules earlier checks happened to load (KI-137: a strict verdict on std/math.blsp flipped with the order files were checked in). Returns nil.",
         check_materialise_referenced,
     );
+    #[cfg(feature = "checker")]
+    primitives.def(
+        "%check-explain!",
+        Arity::exact(1),
+        Sig::new(vec![any], bool_ty),
+        &["on?"],
+        "Set whether a finding about a type comes with `:explanation`, lines that say where its types come from, for this process, and return the new value. The setter behind `nest check --explain` (ADR-1044).",
+        check_explain_set,
+    );
     primitives.def(
         "%check-strict!",
         Arity::exact(1),
@@ -487,6 +496,15 @@ fn finding_map(heap: &mut Heap, finding: &Finding, path: &str, file: Option<Valu
     entries.push((key("message"), message));
     let text = heap.alloc_string(&diagnostic_line(path, finding));
     entries.push((key("text"), text));
+    if !finding.explanation.is_empty() {
+        let lines = finding
+            .explanation
+            .iter()
+            .map(|line| heap.alloc_string(line))
+            .collect();
+        let lines = heap.alloc_vector(lines);
+        entries.push((key("explanation"), lines));
+    }
     heap.map_from_pairs(entries)
 }
 
@@ -800,6 +818,14 @@ pub(super) fn check_walk_flags(_args: &[Value], _env: EnvId, heap: &mut Heap) ->
 
 pub(super) fn check_strict(_args: &[Value], _env: EnvId, _heap: &mut Heap) -> LispResult {
     Ok(Value::Bool(crate::types::strict_checking()))
+}
+
+/// `(%check-explain! on?)`: the switch `nest check --explain` sets before the first file.
+#[cfg(feature = "checker")]
+pub(super) fn check_explain_set(args: &[Value], _env: EnvId, _heap: &mut Heap) -> LispResult {
+    let on = crate::eval::truthy(arg(args, 0));
+    crate::types::check::explain::set_explains(on);
+    Ok(Value::Bool(on))
 }
 
 /// `(%check-strict! on?)` — set strict checking for this process (ADR-322). The setter the

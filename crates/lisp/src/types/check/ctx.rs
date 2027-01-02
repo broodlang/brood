@@ -1072,6 +1072,10 @@ pub(super) struct Ctx {
     /// Scoped like every binding: `bind` on the name drops it, and the scope clone the
     /// `let` body is walked in is discarded with the body.
     let_lambdas: Arc<FastMap<Symbol, Arc<LetLambda>>>,
+    /// What each `let`-bound name in scope was bound to, for
+    /// [`explain`](super::explain); empty unless findings are explained. Typing never reads it,
+    /// so it is no [`ScopeStep`].
+    origins: Arc<FastMap<Symbol, Value>>,
     /// Whether a `let`-bound `fn` literal in this scope is typed by its own arrow, its
     /// parameters not derived from its callers (see [`Ctx::with_literals_underived`]).
     literals_underived: bool,
@@ -1553,6 +1557,7 @@ impl Ctx {
         // the dead-clause lint.
         c.sig_params.retain(|p| *p != sym);
         cow_remove(&mut c.let_lambdas, &sym);
+        cow_remove(&mut c.origins, &sym);
         cow_remove(&mut c.derived_locals, &sym);
         if let Some(hypothesis) = &c.self_demands
             && hypothesis.1.iter().any(|(param, _)| *param == sym)
@@ -1569,6 +1574,18 @@ impl Ctx {
                 }
             }
         }
+        c
+    }
+    /// What `sym` was bound to, when findings are explained.
+    pub(super) fn origin(&self, sym: Symbol) -> Option<Value> {
+        self.origins.get(&sym).copied()
+    }
+    pub(super) fn note_origin(&mut self, sym: Symbol, value: Value) {
+        Arc::make_mut(&mut self.origins).insert(sym, value);
+    }
+    pub(super) fn without_origin(&self, sym: Symbol) -> Ctx {
+        let mut c = self.clone();
+        cow_remove(&mut c.origins, &sym);
         c
     }
     /// Record that `sym` was let-bound to the result of the test `guard` reads — so a later

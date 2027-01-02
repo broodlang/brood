@@ -113,6 +113,11 @@ pub(in crate::types::check) fn let_scope(
         };
         let mut after = let_bind_scope(heap, scope.clone(), pattern, rhs, ty.clone());
         pass.bound(heap, &binding, ty.as_ref(), &scope, &mut after);
+        if let Value::Sym(name) = pattern
+            && crate::types::check::explain::explains()
+        {
+            after.note_origin(name, rhs);
+        }
         scope = after;
     }
     Some(scope)

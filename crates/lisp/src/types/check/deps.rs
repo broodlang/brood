@@ -309,6 +309,9 @@ fn fact_of_sym(heap: &Heap, sym: Symbol) -> String {
     if let Some(module) = name.strip_prefix(SIGS_OVER) {
         return foreign_sigs_fact(heap, module);
     }
+    if let Some(module) = super::op_results::impl_module(name) {
+        return impl_fact(heap, name, module);
+    }
     // The site is recorded under the name `def` bound, which inside a project is the ROOTED
     // one (ADR-560): a script's `helper/reads` is defined as the project's rooted name, so a
     // lookup by the name the code writes found no site. And a definition with no site at all
@@ -391,6 +394,20 @@ fn types_named_fact(heap: &Heap, bare: &str) -> String {
     found.join(";")
 }
 
+/// What the impl `name` (`op_results::impl_name`) is: its body, as a function's fact is. A
+/// standard module's is the build's, as [`registry_fact`] has it.
+fn impl_fact(heap: &Heap, name: &str, module: &str) -> String {
+    if is_std_namespace(Some(module)) {
+        return "std".to_string();
+    }
+    let digest = super::op_results::impl_now(heap, name).map(|closure| kept_digest(heap, closure));
+    match digest {
+        None => "U".to_string(),
+        Some(None) => "F".to_string(),
+        Some(Some(digest)) => format!("F#{digest:016x}"),
+    }
+}
+
 /// Every signature a module other than `module` declares over one of its names.
 fn foreign_sigs_fact(heap: &Heap, module: &str) -> String {
     let mut found: Vec<String> = heap
@@ -455,20 +472,7 @@ fn definition_digest(heap: &Heap, sym: Symbol) -> Option<u64> {
     let bound = heap.env_get(heap.global(), sym)?;
     match bound {
         Value::Fn(cid) | Value::Macro(cid) => {
-            let closure = heap.closure(cid);
-            let key = (
-                closure.identity,
-                std::sync::Arc::as_ptr(&closure.arms) as *const () as usize,
-            );
-            let known = CLOSURE_DIGESTS.with(|memo| memo.borrow().get(&key).copied());
-            let computed = match known {
-                Some(known) => known,
-                None => {
-                    let computed = closure_digest(heap, closure);
-                    CLOSURE_DIGESTS.with(|memo| memo.borrow_mut().insert(key, computed));
-                    computed
-                }
-            };
+            let computed = kept_digest(heap, cid);
             // A function and a macro read differently (`resolves_to_macro`,
             // `evaluates_args`), so the kind is part of the fact.
             digest.text(if matches!(bound, Value::Macro(_)) {
@@ -493,6 +497,21 @@ fn definition_digest(heap: &Heap, sym: Symbol) -> Option<u64> {
         }
     }
     Some(digest.finish())
+}
+
+/// [`closure_digest`], worked out once for each closure.
+fn kept_digest(heap: &Heap, closure: value::ClosureId) -> Option<u64> {
+    let closure = heap.closure(closure);
+    let key = (
+        closure.identity,
+        std::sync::Arc::as_ptr(&closure.arms) as *const () as usize,
+    );
+    if let Some(known) = CLOSURE_DIGESTS.with(|memo| memo.borrow().get(&key).copied()) {
+        return known;
+    }
+    let computed = closure_digest(heap, closure);
+    CLOSURE_DIGESTS.with(|memo| memo.borrow_mut().insert(key, computed));
+    computed
 }
 
 /// A closure's digest: its name, then each arm's parameters, optionals, rest and body.
@@ -912,6 +931,10 @@ impl Moved {
         if let Some(module) = name.strip_prefix(SIGS_OVER) {
             return self.prefixes.contains(&format!("{module}/"));
         }
+        // Another module's impl taking its place is the registry's to tell.
+        if let Some(module) = super::op_results::impl_module(name) {
+            return self.modules.contains(module);
+        }
         if self.names.contains(name) || module_of(name).is_some_and(|m| self.modules.contains(m)) {
             return true;
         }
@@ -991,6 +1014,12 @@ pub(super) fn observed_modules(heap: &Heap, batch: &[Value]) -> Vec<String> {
                         || name.starts_with(SIGS_OVER)
                         || name == NEVER_KEPT
                     {
+                        continue;
+                    }
+                    if let Some(module) = super::op_results::impl_module(&name) {
+                        if !module.is_empty() {
+                            modules.insert(module.to_string());
+                        }
                         continue;
                     }
                     if let Some(module) = module_of(&name) {

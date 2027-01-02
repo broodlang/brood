@@ -422,10 +422,13 @@
 
 (describe "typed ability ops: :-> return types"
   (test "an op's declared return type flows into inference at the call site"
-    ;; `size :-> int`, so `(size 5)` is an int; feeding it to `%string-length` (wants a
+    ;; `size :-> int`, so `(size x)` is an int; feeding it to `%string-length` (wants a
     ;; string) is a provable mismatch — the declared return reached the call site.
+    (is (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) n)) (defn f (x) (%string-length (sz x)))"
+          "got int")))
+  (test "where the argument says which impl runs, its own result does (ADR-1045)"
     (is (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) n)) (defn f () (%string-length (sz 5)))"
-          "int")))
+          "got 5")))
   (test "an impl body that disagrees with the declared return is flagged"
     (is (abt-warns-about? "(defability S (sz (self) :-> int)) (impl S :int (sz (n) \"hi\"))"
           "declared return type int")))

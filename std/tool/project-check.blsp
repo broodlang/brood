@@ -424,12 +424,27 @@ module included), built from the whole `files` universe — the KI-17 reachabili
 ;; `:check` takes — and, for an advisory warning, that it does not gate.
 (defn- project-printed-warning (w)
   (let (category (%map-get w :category nil)
-        severity (project-warning-severity category))
+        severity (project-warning-severity category)
+        explained (fn (line)
+                    (fold (%map-get w :explanation [])
+                      line
+                      (fn (text because) (str text "\n    " because)))))
     (cond
       (= severity :off) nil
       (= severity :advisory)
-        (str (%map-get w :text "") "  [" (->string category) ", advisory — not gating]")
-      else (str (%map-get w :text "") "  [" (->string category) "]"))))
+        (explained (str (%map-get w :text "") "  [" (->string category) ", advisory — not gating]"))
+      else (explained (str (%map-get w :text "") "  [" (->string category) "]")))))
+
+;; Whether findings are explained (`nest check --explain`). The cache holds plain ones, so it is
+;; neither read nor written then.
+(def- *explains* false)
+
+(defn explain-findings ()
+  "From here on, a finding about a type is followed by where its types come from: who declares
+what was wanted, and how the value got the type it has. For this process, before the check.
+
+    (project-check/explain-findings)   ;~> true"
+  (def- *explains* (%check-explain! true)))
 
 ;; Print warning `w` and return the running tally, incremented only when `w` gates the
 ;; build. An advisory warning prints with its marker and leaves the tally untouched; a
@@ -1040,7 +1055,7 @@ Returns nil when there is nothing to report.
     *check-cache-version*
     "|"
     (string/join (map (%check-walk-flags) (fn (n) (str n "=" (or (os/env n) "")))) ",")))
-(defn- project-cache-off? () (= (os/env "BROOD_NO_CHECK_CACHE") "1"))
+(defn- project-cache-off? () (or *explains* (= (os/env "BROOD_NO_CHECK_CACHE") "1")))
 
 ;; The cache directory for `root` (created if absent), or nil if no cache base is
 ;; available: `$XDG_CACHE_HOME` (or `~/.cache`) `/brood/check/<sha256 of root>`.

@@ -219,9 +219,25 @@ fn sealed_ability_complete_is_silent() {
 
 #[test]
 fn ability_op_return_type_flows_to_call_site() {
-    // `size :-> int`, so `(size 5)` yields an `int`; feeding it to `string-length`
+    // `size :-> int`, so `(size value)` yields an `int`; feeding it to `string-length`
     // (which wants a string) is a provable mismatch — proving the declared return
     // flowed into inference at the op call site.
+    let ws = file_warnings(
+        "\
+         (defability Size (size (self) :-> int))\n\
+         (impl Size :int (size (n) n))\n\
+         (defn bad (value) (%string-length (size value)))",
+    );
+    assert!(
+        ws.iter()
+            .any(|w| w.contains("%string-length") && w.contains("got int")),
+        "the op's :-> int return should flow so string-length flags it: {ws:?}"
+    );
+}
+
+#[test]
+fn a_call_with_a_known_argument_has_its_impls_own_result() {
+    // ADR-1045: `(size 5)` runs the impl for ints, which answers what it is given.
     let ws = file_warnings(
         "\
          (defability Size (size (self) :-> int))\n\
@@ -230,8 +246,8 @@ fn ability_op_return_type_flows_to_call_site() {
     );
     assert!(
         ws.iter()
-            .any(|w| w.contains("%string-length") && w.contains("int")),
-        "the op's :-> int return should flow so string-length flags it: {ws:?}"
+            .any(|w| w.contains("%string-length") && w.contains("got 5")),
+        "{ws:?}"
     );
 }
 

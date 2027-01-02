@@ -261,11 +261,14 @@ fn check_arg_against_param(
         );
         // Anchor at the offending ARGUMENT when it's a positioned sub-form (a nested
         // call), else the call form.
-        out.push(Finding::new(
-            Lint::TypeMismatch,
-            arg_pos(heap, arg, form),
-            msg,
-        ));
+        let head = list_items(heap, form).and_then(|items| match items.first() {
+            Some(&Value::Sym(head)) => Some(head),
+            _ => None,
+        });
+        out.push(
+            Finding::new(Lint::TypeMismatch, arg_pos(heap, arg, form), msg)
+                .explained(super::explain::argument(heap, head, param, arg, ctx)),
+        );
     }
     true
 }
@@ -592,19 +595,22 @@ fn check_dispatch_hooks(
                     .consistent_with_mode(relax_param_for_arg(param_ty), ctx.strict())
                 && !ctx.is_suppressed(super::ctx::SUPPRESS_TYPE_MISMATCH)
             {
-                out.push(Finding::new(
-                    Lint::TypeMismatch,
-                    arg_pos(heap, arg, form),
-                    format!(
-                        "ability {}/{}: argument {} expects {}, got {} ({})",
-                        ability,
-                        op,
-                        i + 1,
-                        param_ty,
-                        gradual.bound,
-                        crate::syntax::printer::print(heap, arg),
-                    ) + &inclusion_reason(&gradual, param_ty, "the argument's"),
-                ));
+                out.push(
+                    Finding::new(
+                        Lint::TypeMismatch,
+                        arg_pos(heap, arg, form),
+                        format!(
+                            "ability {}/{}: argument {} expects {}, got {} ({})",
+                            ability,
+                            op,
+                            i + 1,
+                            param_ty,
+                            gradual.bound,
+                            crate::syntax::printer::print(heap, arg),
+                        ) + &inclusion_reason(&gradual, param_ty, "the argument's"),
+                    )
+                    .explained(super::explain::argument(heap, None, param_ty, arg, ctx)),
+                );
             }
         }
     }

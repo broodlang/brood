@@ -61,13 +61,27 @@ pub(in crate::types::check) fn specialize_call(
     if !image && (!specialization_open(sym) || NO_ARMS.with(|m| m.borrow().contains(&sym))) {
         return None;
     }
+    let inputs = operand_types(heap, args, ctx)?;
+    specialized_ret(heap, sym, &inputs, ctx)
+}
+
+/// The types of a call's operands, for a body to be re-typed under. `None` past
+/// [`MAX_SPEC_ARG_NEST`] calls typed inside one another.
+pub(in crate::types::check) fn operand_types(
+    heap: &Heap,
+    args: &[Value],
+    ctx: &Ctx,
+) -> Option<Vec<Option<Ty>>> {
+    if SPEC_ARG_NEST.with(|n| n.get()) > MAX_SPEC_ARG_NEST {
+        return None;
+    }
     SPEC_ARG_NEST.update(|nest| nest + 1);
-    let inputs: Vec<Option<Ty>> = args
+    let inputs = args
         .iter()
         .map(|&a| expr_ty(heap, a, ctx).or_else(|| global_fn_arrow(heap, a, ctx)))
         .collect();
     SPEC_ARG_NEST.update(|nest| nest - 1);
-    specialized_ret(heap, sym, &inputs, ctx)
+    Some(inputs)
 }
 
 /// The memo's size cap per file. A `reduce` site asks twice with two accumulator types,
@@ -102,7 +116,7 @@ impl Drop for SpecializeGuard {
 
 /// One fixed-arity arm of a function, ready to re-type: its parameter names and the body
 /// whose value is the arm's result.
-pub(super) struct FixedArm {
+pub(in crate::types::check) struct FixedArm {
     /// One head per position — a parameter symbol, or (for a clause arm) a pattern.
     pub(super) heads: Vec<Value>,
     /// Its forms, never none.
@@ -134,6 +148,9 @@ impl FixedArm {
 /// signatures do not move during a file check, so a `None` answer for them can be
 /// memoized; a same-file body's answer depends on the same-file inference fixpoint and cannot be.
 fn fixed_arms_of(heap: &Heap, sym: Symbol, ctx: &Ctx) -> Option<(Vec<FixedArm>, bool)> {
+    if op_results::is_impl_name(sym) {
+        return ctx.ability()?.impls_of().arms_of(heap, sym);
+    }
     // A same-file multi-clause `defn`: its expanded form is one variadic `fn` over
     // `%match` and has no fixed arms; the un-expanded clauses are the arms.
     if let Some(clauses) = ctx.clause_arms(sym) {
@@ -172,7 +189,15 @@ pub(super) fn loaded_fixed_arms(heap: &Heap, sym: Symbol) -> Option<Vec<FixedArm
     let Value::Fn(cid) = super::deps::obs_function(heap, sym)? else {
         return None;
     };
-    let closure = heap.closure(cid);
+    Some(closure_fixed_arms(heap, cid))
+}
+
+/// The fixed-arity arms of a loaded closure.
+pub(in crate::types::check) fn closure_fixed_arms(
+    heap: &Heap,
+    closure: value::ClosureId,
+) -> Vec<FixedArm> {
+    let closure = heap.closure(closure);
     let mut out = Vec::with_capacity(closure.arms.len());
     for arm in closure.arms.iter() {
         if !arm.optionals.is_empty() || arm.rest.is_some() {
@@ -186,7 +211,7 @@ pub(super) fn loaded_fixed_arms(heap: &Heap, sym: Symbol) -> Option<Vec<FixedArm
             body: arm.body.to_vec(),
         });
     }
-    Some(out)
+    out
 }
 
 /// Is `sym` a **leaf** of this file — a same-file function whose body names no file global,
@@ -226,7 +251,10 @@ pub(super) fn form_mentions(heap: &Heap, form: Value, sym: Symbol) -> bool {
 /// [`fixed_arms_of`] for a `(fn …)` form: a single-clause fn, or each clause of a
 /// multi-arity one. A parameter list with a `&`/`&optional` marker or a destructuring
 /// pattern is skipped.
-pub(super) fn fixed_arms_of_form(heap: &Heap, fn_form: Value) -> Option<Vec<FixedArm>> {
+pub(in crate::types::check) fn fixed_arms_of_form(
+    heap: &Heap,
+    fn_form: Value,
+) -> Option<Vec<FixedArm>> {
     let items = list_items(heap, fn_form)?;
     if !matches!(items.first(), Some(&Value::Sym(s)) if super::walk::is_fn_head(s)) {
         return None;
@@ -294,7 +322,7 @@ pub(in crate::types::check) fn specialized_ret(
     if inputs.iter().all(Option::is_none) {
         return None;
     }
-    if is_image_function(sym, ctx) {
+    if is_image_function(sym, ctx) && !op_results::is_impl_name(sym) {
         return image_summary(heap, sym, inputs);
     }
     let key = (sym, inputs.to_vec());

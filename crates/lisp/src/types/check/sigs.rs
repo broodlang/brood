@@ -50,7 +50,7 @@ use crate::syntax::pattern::Pattern;
 use crate::types::{Sig, Ty};
 
 // The checker modules the children name as `super::walk` and so on.
-use super::{deps, guards, infer, protocol, walk};
+use super::{deps, guards, infer, op_results, protocol, walk};
 
 use super::annot;
 use super::ctx::Ctx;
@@ -1634,12 +1634,34 @@ pub(super) fn declared_heap_value_ty(heap: &Heap, sym: Symbol) -> Option<Ty> {
 /// callee's sig without starting another inference. (The checked file's own `(sig …)`
 /// and inferred signatures live on `Ctx` and are read by the walk ahead of all of these.)
 pub(super) fn sig_of(heap: &Heap, sym: Symbol) -> Option<Sig> {
+    sig_and_source(heap, sym).map(|(sig, _)| sig)
+}
+
+/// Which of [`sig_of`]'s sources answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum SigSource {
+    Operator,
+    Declared,
+    Primitive,
+    Image,
+    Curated,
+    Inferred,
+}
+
+/// [`sig_of`]'s answer and who gave it.
+pub(super) fn sig_and_source(heap: &Heap, sym: Symbol) -> Option<(Sig, SigSource)> {
+    let from = |source: SigSource| move |sig: Sig| (sig, source);
     operator_sig(heap, sym)
-        .or_else(|| declared_heap_sig(heap, sym).map(|sig| with_open_ret_inferred(heap, sym, sig)))
-        .or_else(|| primitive_sig(heap, sym))
-        .or_else(|| image_heap_sig(heap, sym))
-        .or_else(|| curated_sig(sym))
-        .or_else(|| infer_sig(heap, sym))
+        .map(from(SigSource::Operator))
+        .or_else(|| {
+            declared_heap_sig(heap, sym)
+                .map(|sig| with_open_ret_inferred(heap, sym, sig))
+                .map(from(SigSource::Declared))
+        })
+        .or_else(|| primitive_sig(heap, sym).map(from(SigSource::Primitive)))
+        .or_else(|| image_heap_sig(heap, sym).map(from(SigSource::Image)))
+        .or_else(|| curated_sig(sym).map(from(SigSource::Curated)))
+        .or_else(|| infer_sig(heap, sym).map(from(SigSource::Inferred)))
 }
 
 /// The signature index's declaration for `sym` (ADR-370): a std function's `(sig …)`,

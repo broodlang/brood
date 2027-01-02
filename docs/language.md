@@ -729,6 +729,10 @@ tail is a real type the checker consumes, not a comment. Two things follow from 
   (self) :-> float)` types as `float`, so `(+ (area s) 1.0)` checks and `(string/upper
   (area s))` is flagged. This is the single most useful place to recover type
   information, because it's the polymorphic boundary where it would otherwise be lost.
+- **A call has the type of the impl it runs** where its argument says which that is (ADR-1045):
+  with `(impl Shape square (area (s) (* (get s :side) (get s :side))))` over an int side,
+  `(area (square 2))` is an int though `area` is declared a `number`, and an op with no `:-> RET`
+  answers what that impl does. A value of two or more kinds answers the union.
 - **Each `impl` body is checked against it.** An impl of `(size (self) :-> int)` whose
   body provably yields a non-`int` (a string literal, a `bool`) warns. The check is
   **gradual and false-positive-clean** — exactly like a `sig` return: an
@@ -2353,6 +2357,9 @@ loading into a live image — hot reload depends on that — but its verdict is 
 value merely wider than a parameter accepts. A project that wants a type gate
 runs `nest check --strict` in CI, as Brood does for `std/` and `tests/` and bedit does for
 itself; `(check-allow :category form…)` records a deliberate exception where it is made.
+`--explain` adds, under a finding about a type, where its types come from: who declares what was
+wanted, and how the value came to be what it is, back through the names and calls it went through
+(ADR-1044).
 
 Every finding has a **category**, printed after it (`… [type-mismatch]`) and listed by
 `(reflect/check-categories)`. Four are advisory by default — printed, never failing the

@@ -53,12 +53,13 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
    "format" {:about "Format every `.blsp` in the project (`--check`: CI mode, `--changed`: git-narrowed)."
              :flags {"--check" :bool "-c" :bool "--changed" :bool}
              :run (fn (options) (run-format options))}
-   "check" {:about "Advisory type-check the project (every `.blsp` under `src/` + `tests/`), or specific files; exit non-zero on any warning. `--watch` stays up with the project loaded and checks again on every save."
+   "check" {:about "Advisory type-check the project (every `.blsp` under `src/` + `tests/`), or specific files; exit non-zero on any warning. `--explain` says under each finding about a type where its types come from. `--watch` stays up with the project loaded and checks again on every save."
             :flags {"--fix-renames" :bool
                     "--dry-run" :bool
                     "--suggest-sigs" :bool
                     "--fix-sigs" :bool
                     "--strict" :bool
+                    "--explain" :bool
                     "--watch" :bool}
             :positional ["file" "blsp-file"]
             :many true
@@ -68,7 +69,8 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
                          ["--fix-sigs" "--suggest-sigs"]
                          ["--watch" "--fix-renames"]
                          ["--watch" "--fix-sigs"]
-                         ["--watch" "--suggest-sigs"]]
+                         ["--watch" "--suggest-sigs"]
+                         ["--watch" "--explain"]]
             ;; The rewrite is project-wide, so scoping it to a file list would fix one
             ;; caller and leave the rest.
             :no-positional-with ["--fix-renames"]
@@ -748,6 +750,7 @@ Returns the failure count."
     ;; first file is read. Only the flag is set here: the env spelling (`BROOD_CHECK_STRICT`)
     ;; is the kernel flag's own default, so every checker entry point reads it alike.
     (when (get flags "--strict") (%check-strict! true))
+    (when (get flags "--explain") (project-check/explain-findings))
     (cond
       (get flags "--suggest-sigs")
         (do

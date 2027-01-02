@@ -108,9 +108,9 @@ transitively-closed lock file and puts each dep's source on *load-path*."
         ;; A name already resolved: if it's a direct dep, the root's pin wins and we
         ;; ignore the transitive re-request silently; otherwise the two requesters
         ;; must agree on the source (else a loud, pin-it-yourself error).
-        (when (not (includes? direct (get (first queue) :name)))
-          (package-check-compatible (get resolved (get (first queue) :name))
-            (first queue)))
+        (let (entry (get resolved (get (first queue) :name)))
+          (when (and entry (not (includes? direct (get (first queue) :name))))
+            (package-check-compatible entry (first queue))))
         (package-resolve-loop root
           (rest queue)
           resolved
@@ -155,7 +155,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
     (package/dep-kind (project/parse-dep '[foo :path \"../foo\"]))  ;=> :path"
   :sealed [project/dep-path project/dep-git project/dep-tarball project/dep-registry]
   (dep-kind (self) :-> keyword)
-  (dep-resolve (self root locked))
+  (dep-resolve (self root locked) :-> Dependency)
   (dep-check-compatible (self other))
   (dep-lock-vec (self) :-> vector)
   (dep-entry-node (self) :-> vector))
@@ -373,7 +373,7 @@ transitively-closed lock file and puts each dep's source on *load-path*."
 ;; assoc'd on: reuse the lock's pinned tag when its resolved version still
 ;; satisfies the range (network-free — keeps a plain `nest run` offline); else
 ;; `%git-list-tags` and pick the newest match (or error, naming the range + tags).
-(defn- package-git-concrete-ref (dep:map locked:any -> map)
+(defn- package-git-concrete-ref (dep:project/dep-git locked:any -> project/dep-git)
   (let (range (get dep :version))
     (if (nil? range)
       dep

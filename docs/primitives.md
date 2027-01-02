@@ -709,6 +709,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | Primitive | Arity | Purpose |
 |---|---|---|
 | `%check-materialise-referenced!` | 0 | Load, to a fixpoint, every module a LOADED module's function bodies name with a qualified reference — the ADR-340 materialisation a check performs on demand, run once up front. |
+| `%check-explain!` | 1 | Set whether a finding about a type says where its types come from (`nest check --explain`), and return the new value. |
 | `%check-strict!` | 1 | Set STRICT checking for this process and return the new value. |
 | `%check-strict?` | 0 | Is STRICT checking on for this process (`nest check --strict`, or BROOD_CHECK_STRICT=1)? |
 | `%expr-type` | 1 | The type the advisory checker infers for the FIRST form in source string `src`, written the way a `sig` is ("int", "(list any)", "(int -> int)"), or nil when `src` doesn't … |

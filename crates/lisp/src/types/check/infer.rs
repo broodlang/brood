@@ -740,17 +740,18 @@ fn expr_ty_inner(heap: &Heap, form: Value, ctx: &Ctx) -> Option<Ty> {
                         // Sound: the checker already warns when an impl's body doesn't
                         // conform to this return (`walk::check_impl_returns`), so the
                         // declared type is a contract, not a guess.
-                        if let Some(info) = ctx.ability()
-                            && let Some(ret) = info.op_ret_of(s)
-                        {
-                            return Some(ret.clone());
-                        }
-                        // The same for an op that dispatches on several arguments
-                        // (`(compare-to a b)`), checked the same way.
-                        if let Some(info) = ctx.joint()
-                            && let Some(ret) = info.ret_of(s)
-                        {
-                            return Some(ret.clone());
+                        //
+                        // And where the dispatched argument says which impl runs, what that
+                        // impl returns for these arguments (ADR-1045), within the declaration.
+                        let declared = op_declared_ret(s, ctx);
+                        let by_impl = super::op_results::op_result(heap, s, &items[1..], ctx);
+                        match (declared, by_impl) {
+                            (Some(declared), Some(ret)) => {
+                                let within = declared.clone().intersect(ret);
+                                return Some(if within.is_never() { declared } else { within });
+                            }
+                            (None, None) => {}
+                            (known, None) | (None, known) => return known,
                         }
                     }
                     // Sequence-aware refinements (`list`/`vector` constructors,
@@ -3108,6 +3109,15 @@ fn lambda_ret(heap: &Heap, form: Value, handed: &Handed, ctx: &Ctx) -> Option<Ty
         sub = sub.bind(*name, bound);
     }
     super::walk::body_ty(heap, &parts[1..], &handed.relate(sub, &names))
+}
+
+/// What the ability that declares op `head` says it returns: an op of one argument's dispatch,
+/// or of several's (`(compare-to a b)`), whose impls are checked the same way.
+fn op_declared_ret(head: Symbol, ctx: &Ctx) -> Option<Ty> {
+    let of_one = ctx.ability().and_then(|info| info.op_ret_of(head));
+    of_one
+        .or_else(|| ctx.joint().and_then(|info| info.ret_of(head)))
+        .cloned()
 }
 
 /// Does an inferred result say little enough that a call should re-type the body under its
