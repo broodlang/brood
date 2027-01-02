@@ -774,8 +774,7 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
 **Still open:**
 
 - [ ] **Waiting processes: what comes before a priority (ADR-1048)** — in this order:
-      1. a native call that waits for the window (`gui/kernel`, `gui/capture`) holds its worker; one such call on each
-         worker stops every process. Confirm it with a stack sample of a game that loads, then let the worker go on.
+      1. ~~a native call that waits for the window holds its worker~~ — `gui/kernel` parks its process since ADR-1049.
       2. a process woken by a running one waits behind it while other workers are idle (`:apart`, ADR-1003, is the way
          round it). Measure how often that costs a frame, then tell an idle worker sooner.
       3. a race at 2, 4 and 8 threads, background work on and off. Its frame times decide whether a process can say

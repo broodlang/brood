@@ -6008,3 +6008,6 @@ asks `bound?`, which sees a `binding` too: not changed.
 a native call that waits for the window holds its worker, and a woken process can wait while other cores are idle. The open steps are in ROADMAP's list.
 **2027-01-02: a decimal stays in a table's lock-free slots (ADR-1047).** The first one moved the table to a map behind a lock. On whklat a put of a
 decimal took 89 ns and takes 44, a get took about 205 and takes 139, both as for a whole number; six processes reading at once no longer wait for each other.
+
+**2027-01-02: `gui/kernel` holds no worker while it waits (ADR-1049).** Only the calling process waits for the window's thread; a game that sent its models from
+many processes at once stopped every other process. **An error out of `proc/offload` or `io/read-line` is the error that was raised (KI-517)**, not `[:error map]`.

@@ -16,6 +16,19 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-517 — ✅ FIXED 2027-01-02. An offloaded call's error was not the error it raised
+
+**Symptom.** `(try (proc/offload file/slurp-bytes "/nope") (catch e (error-message e)))` gave `"[:error {:code …}]"`, and `(get e :code)` was nil.
+`proc/offload` says its errors are catchable as usual. `io/read-line` did the same.
+
+**Cause.** The thread that met the error sent `error_reason`, what a process dies of, which is `[:error map]`. The caller threw that.
+
+**Why it survived.** The test caught the error and looked at nothing in it.
+
+**Fix.** `error_map`, the map alone, for the offload pool, the stdin reader and `gui/kernel`.
+
+**Guard.** `tests/offload_test.blsp`, "what it rethrows is the error the native raises when it is called here".
+
 ## KI-515 — ✅ FIXED 2027-01-01. A released program lost a `defdyn` name its module was first used under
 
 **Symptom.** "unbound symbol: mod/*name*", after a `(binding (mod/*name* …) …)` whose body was the first
