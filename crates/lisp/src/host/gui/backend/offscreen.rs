@@ -120,7 +120,7 @@ pub(super) enum Request {
     Kernel {
         id: u64,
         run: crate::host::gui::KernelRun,
-        reply: Sender<Result<Vec<u8>, String>>,
+        reply: crate::host::gui::KernelReply,
     },
     Render {
         ops: Vec<Op>,
@@ -542,7 +542,7 @@ impl Painter {
                 };
                 #[cfg(not(feature = "gui-gpu"))]
                 let _ = &run;
-                let _ = reply.send(answer);
+                reply.answer(answer);
             }
             Request::Render { ops, spec, reply } => {
                 let mut renderer = self.spec_renderer(&spec);

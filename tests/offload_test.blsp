@@ -28,6 +28,14 @@
              (proc/offload file/slurp "/definitely/not/a/file/brood-offload-test")
              (catch _e :caught))
           :caught)))
+  ;; KI-517: it arrived as `[:error map]`, a process's death reason, and not as what was raised
+  (test "what it rethrows is the error the native raises when it is called here"
+    (let (missing "/definitely/not/a/file/brood-offload-test"
+          direct (try (file/slurp-bytes missing) (catch problem problem))
+          pooled (try (proc/offload file/slurp-bytes missing) (catch problem problem)))
+      (assert= (error-message direct) (error-message pooled))
+      (assert= (get direct :code) (get pooled :code))
+      (assert= (get direct :kind) (get pooled :kind))))
   (test "a native outside the allow list is refused"
     (is (= (try (%offload bytes/append [[]]) (catch _e :refused)) :refused)))
   (test "a Brood closure is not a native — wrong type"

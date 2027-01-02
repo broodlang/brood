@@ -551,6 +551,15 @@ pub fn to_message_image(heap: &Heap, v: Value) -> Result<Message, LispError> {
 /// receiver's heap and crosses the dist wire intact. A supervisor can log
 /// `(get m :message)` / walk `(get m :trace)` from the reason alone.
 pub fn error_reason(e: &crate::error::LispError) -> Message {
+    Message::Vector(vec![
+        Message::Keyword(crate::core::value::intern(crate::process::keywords::ERROR)),
+        error_map(e),
+    ])
+}
+
+/// The map of [`error_reason`] by itself: what a `catch` binds, for an error that another thread
+/// met and the process that asked will throw (`proc/offload`, `io/read-line`, `gui/kernel`).
+pub fn error_map(e: &crate::error::LispError) -> Message {
     let kw = |s: &str| Message::Keyword(crate::core::value::intern(s));
     let mut m: Vec<(Message, Message)> = Vec::with_capacity(8);
     m.push((kw("kind"), kw(e.kind.tag_name())));
@@ -589,7 +598,7 @@ pub fn error_reason(e: &crate::error::LispError) -> Message {
             .collect();
         m.push((kw("trace"), Message::List(frames, None)));
     }
-    Message::Vector(vec![kw(crate::process::keywords::ERROR), Message::Map(m)])
+    Message::Map(m)
 }
 
 /// [`error_reason`] for a process whose heap is still alive — the reason a crashed green

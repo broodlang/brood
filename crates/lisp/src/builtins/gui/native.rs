@@ -1775,19 +1775,55 @@ fn kernel_run(heap: &Heap, given: Value) -> Result<crate::host::gui::KernelRun, 
     })
 }
 
-/// `(%gui-kernel id kernel)` — a native kernel run on window `id`'s GPU outside a frame, and what
-/// it answers (ADR-987).
-pub(in crate::builtins) fn gui_kernel(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {
-    let who = "%gui-kernel";
+/// `(%gui-kernel-start id kernel)` — a native kernel to run on window `id`'s GPU outside a frame:
+/// a token now, and its answer a message to this process once the window's thread has run it
+/// (ADR-987, ADR-1049).
+pub(in crate::builtins) fn gui_kernel_start(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    let who = "gui/kernel";
     let window = gui_window_id(heap, who, arg(args, 0))?;
     let run = kernel_run(heap, arg(args, 1))
         .map_err(|why| LispError::runtime(format!("{who}: {why}")))?;
-    let answer = crate::host::gui::kernel(window, run).map_err(LispError::runtime)?;
+    let (token, sink) = crate::builtins::offload::awaited();
+    let reply = crate::host::gui::KernelReply::new(move |answer| {
+        let answer = answer
+            .map(|answer| {
+                crate::process::Message::Bytes(crate::core::blob::SharedBlob::from_owned_bytes(
+                    answer,
+                ))
+            })
+            .map_err(LispError::runtime);
+        sink.emit(crate::builtins::offload::answered(token, answer));
+    });
+    crate::host::gui::kernel(window, run, reply);
+    Ok(Value::int(token))
+}
+
+/// `(%gui-kernel-answer answer)` — what a kernel answered, out of its message's bytes.
+pub(in crate::builtins) fn gui_kernel_answer(
+    args: &[Value],
+    _: EnvId,
+    heap: &mut Heap,
+) -> LispResult {
+    let Value::Bytes(answer) = arg(args, 0) else {
+        return Err(LispError::type_err(
+            "%gui-kernel-answer: expected the bytes of a kernel's message",
+        ));
+    };
     #[cfg(feature = "gui-gpu")]
-    return crate::host::kernel_data::answered(heap, &answer);
-    // (no kernel runs in this build: the line above raised)
+    {
+        let answer = heap.bytes(answer).clone();
+        crate::host::kernel_data::answered(heap, answer.as_bytes())
+    }
+    // (no kernel runs in this build, so none answers)
     #[cfg(not(feature = "gui-gpu"))]
-    Ok(heap.alloc_bytes(crate::core::blob::SharedBlob::new(&answer)))
+    {
+        let _ = heap;
+        Ok(Value::Bytes(answer))
+    }
 }
 
 pub(in crate::builtins) fn gui_windows(_: &[Value], _: EnvId, heap: &mut Heap) -> LispResult {

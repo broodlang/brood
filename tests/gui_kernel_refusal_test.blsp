@@ -18,7 +18,15 @@
     "        drawn (try (do (gui/draw id [[:kernel 0 0 64 64 {:library 0 :entry \"none\" :data \"\"}]]) \"drew\") (catch e (error-message e))))\n"
     "    (io/puts (str \"refusal=\" (pr-str refusal)))\n"
     "    (io/puts (str \"same=\" (= refusal (if (= drawn \"drew\") nil drawn))))\n"
-    "    (gui/close id)\n"
+    "    (let (asked {:library 0 :entry \"none\" :data \"\"}\n"
+    "          refused (fn () (try (gui/kernel id asked) (catch e (error-message e))))\n"
+    "          quiet (fn () (receive (stray stray) (after 50 :quiet))))\n"
+    "      (do (io/puts (str \"kernel=\" (refused)))\n"
+    "          (io/puts (str \"in-another=\" (= (refused) (first (seq/pmap [1] (fn (_) (refused)))))))\n"
+    "          (io/puts (str \"left=\" (pr-str (quiet))))\n"
+    "          (let (token (%gui-kernel-start id asked))\n"
+    "            (io/puts (str \"by-message=\" (receive ([:offload-error ^token _] true) (after 5000 false)))))\n"
+    "          (gui/close id)\n" "          (io/puts (str \"kernel-closed=\" (refused)))))\n"
     "    (io/puts (str \"closed=\" (try (gui/kernel-refusal id) (catch e \"refused\"))))))\n"))
 
 (defn- run-app (headless)
@@ -41,6 +49,18 @@
         ;; the refusal said up front is the one gui/draw gives
         (is (includes? out "same=true"))
         (is (includes? out "closed=refused")))))
+
+  ;; The answer is a message, so a call waits as a `receive` does and holds no worker: a game that
+  ;; sent a model from each of its processes at once had every worker waiting for one busy window.
+  (test "gui/kernel waits for its answer as for a message, and leaves none behind (ADR-1049)"
+    (doseq (headless ["paint" "1"])
+      (let (out (run-app headless))
+        (when (and out (not (includes? out "no-gui")))
+          (is (includes? out "kernel=gui/kernel: no GPU draws this window"))
+          (is (includes? out "in-another=true"))
+          (is (includes? out "left=:quiet"))
+          (is (includes? out "by-message=true"))
+          (is (includes? out "kernel-closed=gui window not open"))))))
 
   (test "a window that refuses none says nil"
     (let (out (run-app "1"))

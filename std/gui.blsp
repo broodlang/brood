@@ -150,10 +150,13 @@ With `screen`, a place in `gui/screens`, it is on that one, a window too where t
   (%gui-latency-histogram id))
 
 (defn kernel (window kernel)
-  "Run the native kernel `kernel`, `{:library lib :entry name :data value :pictures [tex …]}` as a `[:kernel …]` op states it (see there), on `window`'s GPU now, outside a frame, and answer what it answers, any plain value, nil if none: to hand it what it keeps for its frames, or ask it what they left. The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. An error says what the kernel, or the GPU for it, said went wrong; a window the GPU does not draw is one (ADR-987).
+  "Run the native kernel `kernel`, `{:library lib :entry name :data value :pictures [tex …]}` as a `[:kernel …]` op states it (see there), on `window`'s GPU now, outside a frame, and answer what it answers, any plain value, nil if none: to hand it what it keeps for its frames, or ask it what they left. The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. An error says what the kernel, or the GPU for it, said went wrong; a window the GPU does not draw is one (ADR-987). Only the calling process waits: others run on, whatever the window is busy with, and messages that come meanwhile stay in its mailbox (ADR-1049).
 
     (gui/kernel id {:library lib :entry \"paint\" :data mesh-bytes})   ;~> what the kernel answers"
-  (%gui-kernel window kernel))
+  (let (token (%gui-kernel-start window kernel))
+    (receive
+      ([:offload ^token answer] (%gui-kernel-answer answer))
+      ([:offload-error ^token problem] (throw problem)))))
 
 (def- *empty-latency* {:count 0 :max-us 0 :buckets {}})
 

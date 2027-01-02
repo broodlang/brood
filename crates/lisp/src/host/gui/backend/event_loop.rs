@@ -505,7 +505,7 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 };
                 #[cfg(not(feature = "gui-gpu"))]
                 let _ = &run;
-                let _ = reply.send(answer);
+                reply.answer(answer);
             }
         }
     }

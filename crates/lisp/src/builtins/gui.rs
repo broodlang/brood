@@ -185,12 +185,19 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         "Window id's input-to-present times since it opened as a distribution, keys apart from the pointer: {:key h :pointer h}, each h a map of :count (inputs answered), :max-us (the slowest, microseconds) and :buckets, a map from a bucket's largest value in microseconds to how many inputs fell in it — exact below 16 us, then 16 buckets per power of two, so a bucket is at most 6.25% wide. A key is a press, an OS repeat or an input method's commit; the pointer a button or a wheel step. Histograms add bucket by bucket (gui/latency-merge, gui/latency-since) and gui/latency-percentiles reads p50 / p99 / p99.9 off one. Both empty headless. ADR-612.",
         gui_latency_histogram);
     primitives.def(
-        "%gui-kernel",
+        "%gui-kernel-start",
         Arity::exact(2),
-        Sig::new(vec![int, map_ty], any),
+        Sig::new(vec![int, map_ty], int),
         &["id", "kernel"],
-        "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU now, outside a frame, and answer what it answers (any plain value, nil if none). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
-        gui_kernel);
+        "Run the native kernel `kernel` ({:library lib :entry name :data value :pictures [tex …]}, as a [:kernel …] op states it) on window id's GPU, outside a frame. Returns a token at once; `[:offload token answer]` arrives in this process's mailbox, its answer for %gui-kernel-answer, or `[:offload-error token err]`. Policy is gui/kernel, which parks on the token, so a worker is not held while the window's thread is busy (ADR-1049). The window keeps one of each entry point of a library, the same its frames run, until the library or the window closes. Errors with what the kernel, or the GPU for it, said went wrong, and for a window the GPU does not draw. ADR-987.",
+        gui_kernel_start);
+    primitives.def(
+        "%gui-kernel-answer",
+        Arity::exact(1),
+        Sig::new(vec![any], any),
+        &["answer"],
+        "What a kernel answered, any plain value, nil if none, out of the bytes that %gui-kernel-start's message brought (ADR-987).",
+        gui_kernel_answer);
     primitives.def(
         "%gui-key-repeat?",
         Arity::exact(1),

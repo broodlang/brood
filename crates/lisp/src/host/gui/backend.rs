@@ -418,7 +418,7 @@ enum UserEvent {
     Kernel {
         id: u64,
         run: super::KernelRun,
-        reply: Sender<Result<Vec<u8>, String>>,
+        reply: super::KernelReply,
     },
 }
 

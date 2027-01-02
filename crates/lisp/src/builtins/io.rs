@@ -353,7 +353,7 @@ fn stdin_reader_loop(rx: std::sync::mpsc::Receiver<StdinReq>) {
             Err(e) => {
                 let err = LispError::runtime(format!("io/read-line: {}", e))
                     .with_code(crate::error::error_codes::FILE_IO);
-                stdin_msg("stdin-error", token, crate::process::error_reason(&err))
+                stdin_msg("stdin-error", token, crate::process::error_map(&err))
             }
         };
         sink.emit(msg);

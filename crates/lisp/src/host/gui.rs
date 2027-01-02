@@ -642,6 +642,20 @@ mod latency_histogram_tests {
     use super::*;
 
     #[test]
+    fn a_kernels_caller_is_answered_once_and_told_when_nobody_will() {
+        let (told, heard) = std::sync::mpsc::channel();
+        let reply = || {
+            let told = told.clone();
+            KernelReply::new(move |answer| told.send(answer).expect("the test listens"))
+        };
+        reply().answer(Ok(vec![7]));
+        assert_eq!(heard.try_recv().expect("an answer"), Ok(vec![7]));
+        assert!(heard.try_recv().is_err(), "answered twice");
+        drop(reply());
+        assert!(heard.try_recv().expect("an answer all the same").is_err());
+    }
+
+    #[test]
     fn every_value_lands_in_a_bucket_whose_upper_bound_is_within_a_sixteenth() {
         let mut previous = 0;
         for us in (0..5000).chain([65_535, 1_000_000, 123_456_789]) {
@@ -1212,6 +1226,31 @@ pub struct KernelRun {
     pub lent: std::sync::Arc<crate::host::kernel_data::LentBytes>,
     /// The window's textures lent to it.
     pub pictures: Vec<u32>,
+}
+
+/// Where a kernel's answer goes. It is called once: with the answer, or, where whoever had it
+/// ends without one (the window's thread is gone), with an error, so that nobody waits for good.
+#[cfg_attr(not(feature = "gui"), allow(dead_code))]
+pub struct KernelReply(Option<Box<dyn FnOnce(Result<Vec<u8>, String>) + Send>>);
+
+impl KernelReply {
+    pub fn new(told: impl FnOnce(Result<Vec<u8>, String>) + Send + 'static) -> Self {
+        KernelReply(Some(Box::new(told)))
+    }
+
+    pub fn answer(mut self, answer: Result<Vec<u8>, String>) {
+        if let Some(told) = self.0.take() {
+            told(answer);
+        }
+    }
+}
+
+impl Drop for KernelReply {
+    fn drop(&mut self) {
+        if let Some(told) = self.0.take() {
+            told(Err("gui thread did not reply".to_string()));
+        }
+    }
 }
 
 impl PartialEq for KernelRun {

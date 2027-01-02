@@ -156,13 +156,10 @@ fn run_offload_job(job: OffloadJob) {
         for m in &args {
             vals.push(crate::process::from_message(&mut heap, m));
         }
-        match func(&vals, env, &mut heap) {
-            Ok(v) => match crate::process::to_message(&heap, v) {
-                Ok(m) => offload_msg("offload", token, m),
-                Err(e) => offload_msg("offload-error", token, crate::process::error_reason(&e)),
-            },
-            Err(e) => offload_msg("offload-error", token, crate::process::error_reason(&e)),
-        }
+        answered(
+            token,
+            func(&vals, env, &mut heap).and_then(|value| crate::process::to_message(&heap, value)),
+        )
     }));
     let msg = outcome.unwrap_or_else(|payload| {
         let detail = payload
@@ -173,9 +170,29 @@ fn run_offload_job(job: OffloadJob) {
         let e = LispError::runtime(format!(
             "proc/offload: the native panicked (interpreter bug): {detail}"
         ));
-        offload_msg("offload-error", token, crate::process::error_reason(&e))
+        offload_msg("offload-error", token, crate::process::error_map(&e))
     });
     sink.emit(msg);
+}
+
+/// An answer that this process will wait for in its mailbox: the token that tells it from others,
+/// and where whoever has the answer sends it, as [`answered`] makes it.
+pub(super) fn awaited() -> (i64, crate::process::MailboxSink) {
+    let token = OFFLOAD_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let (sink, _cell) = crate::process::sink_pair(crate::process::self_pid());
+    (token, sink)
+}
+
+/// The message that ends the wait for `token`: `[:offload token result]`, or
+/// `[:offload-error token err]`, which the waiting process throws.
+pub(super) fn answered(
+    token: i64,
+    outcome: Result<crate::process::Message, LispError>,
+) -> crate::process::Message {
+    match outcome {
+        Ok(message) => offload_msg("offload", token, message),
+        Err(error) => offload_msg("offload-error", token, crate::process::error_map(&error)),
+    }
 }
 
 fn offload_msg(tag: &str, token: i64, payload: crate::process::Message) -> crate::process::Message {
@@ -218,8 +235,7 @@ pub(super) fn offload_start(args: &[Value], _: EnvId, heap: &mut Heap) -> LispRe
         ))
         .with_hint("the operating system refused a new thread; a thread or task limit (ulimit -u, a container's pids limit) is reached")
     })?;
-    let token = OFFLOAD_TOKEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let (sink, _cell) = crate::process::sink_pair(crate::process::self_pid());
+    let (token, sink) = awaited();
     let job = OffloadJob {
         func,
         args: msgs,

@@ -112,7 +112,7 @@ pub(crate) use mailbox::{
     take_current_interrupt,
 };
 pub use message::{ClosureArmMsg, ClosureMsg, Message, from_message, to_message};
-pub(crate) use message::{chunk_flush, chunk_payload, error_reason};
+pub(crate) use message::{chunk_flush, chunk_payload, error_map, error_reason};
 pub(crate) use scheduler::exit_reason_phrase;
 pub(crate) use scheduler::take_current_mailbox_overflow;
 pub(crate) use scheduler::{arm_cpu_accounting, quantum_cpu_so_far};

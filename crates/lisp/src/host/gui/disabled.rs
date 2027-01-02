@@ -186,8 +186,8 @@ pub fn render_frame(_ops: Vec<Op>, _spec: super::RenderSpec) -> Result<super::Fr
 pub fn capture(_id: u64) -> Result<super::FrameImage, String> {
     Err(NOT_COMPILED.into())
 }
-pub fn kernel(_id: u64, _run: super::KernelRun) -> Result<Vec<u8>, String> {
-    Err(NOT_COMPILED.into())
+pub fn kernel(_id: u64, _run: super::KernelRun, reply: super::KernelReply) {
+    reply.answer(Err(NOT_COMPILED.into()));
 }
 /// No backend, so no window is ever open.
 pub fn window_ids() -> Vec<u64> {

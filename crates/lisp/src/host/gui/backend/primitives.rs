@@ -62,29 +62,21 @@ pub fn capture(id: u64) -> Result<super::super::FrameImage, String> {
         .map_err(|_| "gui thread did not reply".to_string())?
 }
 
-/// `(gui/kernel id kernel)` — `run` on window `id`'s GPU, outside a frame: its answer, a
-/// `data::Answer`'s message (ADR-987).
-pub fn kernel(id: u64, run: super::super::KernelRun) -> Result<Vec<u8>, String> {
+/// `(gui/kernel id kernel)` — `run` on window `id`'s GPU, outside a frame. Its answer, a
+/// `data::Answer`'s message (ADR-987), goes to `reply` from the window's thread, and so does every
+/// refusal: the caller holds no worker while it waits (ADR-1049).
+pub fn kernel(id: u64, run: super::super::KernelRun, reply: super::super::KernelReply) {
     if !lock(windows()).contains_key(&id) {
-        return Err("gui window not open".into());
+        return reply.answer(Err("gui window not open".into()));
     }
+    // (a request that is not taken is dropped, and `reply` with it, which says so)
     if headless_paint() {
-        return offscreen::ask(|reply| offscreen::Request::Kernel { id, run, reply })?;
+        let _ = offscreen::send(offscreen::Request::Kernel { id, run, reply });
+    } else if headless() {
+        reply.answer(Err(offscreen::kernel_needs_gpu()));
+    } else if let Ok(window) = gui() {
+        let _ = lock(window).send_event(UserEvent::Kernel { id, run, reply });
     }
-    if headless() {
-        return Err(offscreen::kernel_needs_gpu());
-    }
-    let (reply_tx, reply_rx) = mpsc::channel();
-    lock(gui()?)
-        .send_event(UserEvent::Kernel {
-            id,
-            run,
-            reply: reply_tx,
-        })
-        .map_err(|_| "gui thread is gone".to_string())?;
-    reply_rx
-        .recv()
-        .map_err(|_| "gui thread did not reply".to_string())?
 }
 
 /// `(gui/windows)` — the ids of the windows open in this runtime, oldest first: how a
