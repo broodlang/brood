@@ -128,11 +128,12 @@ fn the_unnamed_root_section_still_takes_every_sig() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// The bytes just before an image's 8-byte footer pointer: the tail of its std signature
-/// index (v7), which is written last and holds thousands of entries, so these lie inside it.
+/// The bytes just before an image's footer, the directory's checksum and its 8-byte pointer: the
+/// tail of its std signature index (v7), which is written last and holds thousands of entries,
+/// so these lie inside it.
 fn signature_index_tail(path: &str) -> Vec<u8> {
     let bytes = std::fs::read(path).expect("reading the image back");
-    let end = bytes.len() - 8;
+    let end = bytes.len() - 12;
     bytes[end - 4096..end].to_vec()
 }
 
