@@ -295,6 +295,9 @@ pub(super) struct Funcs {
     /// `table_prim` helper drives it: status 0 hands back the value, status 1 deopts to the
     /// VM, which owns every branch of `get` this declines.
     pub mget: FuncRef,
+    /// `brood_rt_map_get_named` — `mget` for a keyword written in the source, by its id and its
+    /// hash (`emit::map_get`).
+    pub mgetnamed: FuncRef,
     /// `brood_rt_set_has` — the membership probe behind [`PrimOp::SetHas`], `mget`'s shape:
     /// status 0 answers a bool, 1 (not a set) deopts to the VM's native and its error.
     pub shas: FuncRef,
@@ -2033,13 +2036,56 @@ pub(super) fn table_prim(
     f: Frame,
     fu: Funcs,
 ) -> Op {
+    probe_call(b, fref, tbl, &key, f, fu)
+}
+
+/// The number `value` is known to be while the code is made, or `None`.
+fn known_number(b: &FunctionBuilder, value: cranelift_codegen::ir::Value) -> Option<i64> {
+    use cranelift_codegen::ir::{InstructionData, Opcode};
+    let made_by = b.func.dfg.value_def(value).inst()?;
+    match b.func.dfg.insts[made_by] {
+        InstructionData::UnaryImm {
+            opcode: Opcode::Iconst,
+            imm,
+        } => Some(imm.bits()),
+        _ => None,
+    }
+}
+
+/// `(get m k)`: [`table_prim`] over `brood_rt_map_get`, or over `brood_rt_map_get_named` where
+/// `k` is a keyword written in the source (`load::emit_const` left its words as constants).
+pub(super) fn map_get(
+    b: &mut FunctionBuilder,
+    map: [cranelift_codegen::ir::Value; 3],
+    key: [cranelift_codegen::ir::Value; 3],
+    f: Frame,
+    fu: Funcs,
+) -> Op {
+    if known_number(b, key[0]) == Some(crate::core::value::jit_layout::TAG_KEYWORD as i64)
+        && let Some(name) = known_number(b, key[1])
+    {
+        let hash = crate::core::heap::Heap::hash_keyword(name as crate::core::value::Symbol);
+        let hash = b.ins().iconst(types::I64, hash as i64);
+        return probe_call(b, fu.mgetnamed, map, &[key[1], hash], f, fu);
+    }
+    table_prim(b, fu.mget, map, key, f, fu)
+}
+
+/// Call `fref(heap, out, collection 3 words, key…) -> status` and branch on the status: 0 the
+/// answer, 1 deopt, 2 the parked error.
+fn probe_call(
+    b: &mut FunctionBuilder,
+    fref: FuncRef,
+    collection: [cranelift_codegen::ir::Value; 3],
+    key: &[cranelift_codegen::ir::Value],
+    f: Frame,
+    fu: Funcs,
+) -> Op {
     let out_addr = b.ins().stack_addr(fu.ptr_ty, fu.out_slot, 0);
-    let c = b.ins().call(
-        fref,
-        &[
-            fu.heap, out_addr, tbl[0], tbl[1], tbl[2], key[0], key[1], key[2],
-        ],
-    );
+    let mut arguments = vec![fu.heap, out_addr];
+    arguments.extend(collection);
+    arguments.extend(key);
+    let c = b.ins().call(fref, &arguments);
     let status = b.inst_results(c)[0];
     let cont = b.create_block();
     let slow = b.create_block();

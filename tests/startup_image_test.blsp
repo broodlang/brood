@@ -74,6 +74,19 @@
         (%image-load-section p (first sec) (second sec) true)
         (assert= {:brood [1 2 3]} si-reg) ; the registry survived
         (assert= :real (si-stub 0))))) ; the stub was replaced by the imaged fn
+  ;; KI-515: a module first used INSIDE a `binding` of its own `defdyn` name. The bound value was
+  ;; taken for an existing data global, the definition was skipped, and the name was unbound for
+  ;; good once the `binding` ended: a released program died of it.
+  (test "a name bound while its module materialises is defined all the same"
+    (defdyn *si-dark* false)
+    (let (p (img-tmp "bound"))
+      (%image-write p [["" ['startup-image-test/*si-dark*]]] "fp-bound")
+      (reflect/undef 'startup-image-test/*si-dark*)
+      (let (sec (get (%image-index p "fp-bound") ""))
+        (binding (*si-dark* true)
+          (%image-load-section p (first sec) (second sec) true)
+          (assert= true *si-dark*))
+        (assert= false (reflect/bound-value 'startup-image-test/*si-dark* :unbound)))))
   ;; …and WITHOUT `reserve` — a project's own image, which describes a LATER state than the
   ;; heap it restores into — a bound data global is overwritten, as the `basic` test expects.
   (test "a project (non-reserve) materialise still overwrites a bound data global"

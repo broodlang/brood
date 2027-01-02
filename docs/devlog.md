@@ -5983,3 +5983,23 @@ passed over, as editors add their own.
 **2027-01-02: a call of an ability's op has the type of the impl it runs (ADR-1045).** `(area (square 2))` is an int where `area` is declared a number, and an op with no declared result is no longer read as anything. The last open point of the type review.
 
 **2027-01-02: a window with two frames under way takes input while the card works (ADR-1046).** With `:frames-in-flight 2` the paint waited in the swapchain's acquire, on the thread every window's input comes in on: at 100 ms a frame, a key reached the program after 68 ms and the screen after 494. The paint is now put off until the card has finished a frame: 2 and 371 ms, with as many frames a second. A window with one frame in flight never waited. Measured with a compositor of its own (mutter without a shell) and a program pressing the keys.
+**2027-01-01 — a field read by a name in the code, three things compared, and a build that stood still.** From the
+game sodium, whose step is 16 cars, each a map of some 74 fields.
+
+- **`(get m :key)` with the keyword written in the source** passes native code's constants, the keyword's id and its
+  hash, to `brood_rt_map_get_named`, and `Heap::map_get_named` walks the trie in a loop that compares two integers an
+  entry. Before, each read hashed the key anew (a thread-local cache) and compared by `equal`. `map_get` takes the same
+  walk for any keyword. A read of a map of 74: 47–57 ns before, 18–25 after (i5-11500H, others at work on it); a whole
+  step of the game 7.4 % fewer instructions in three pairs of runs, every car the same over 3 000 steps. Whether a step
+  takes less time had not been shown when this was written. The binary is 0.2 MB larger, of 455. Guard:
+  `tests/jit_get_named_test.blsp` (a walk that misses a level does not start at all; a record's miss taken for nil fails it).
+- **`<` `>` `<=` `>=` `=` of three arguments** have a clause of their own, so a number between two others makes no list.
+  The pairs, their order and a NaN's answer are the chain's: `tests/three_compared_test.blsp` passes on either.
+- **KI-516, KI-514:** `seq/pmap` monitors its workers; `Heap::footprint` counts a shared blob once. The soft memory
+  limit's line named a process with an impossible size, and after it nothing moved: two separate
+  faults. A worker stopped on purpose leaves the old `pmap` waiting; that it was what stood still in the game's build
+  is likely, and had not been shown when this was written. Guards: `tests/library_gaps_test.blsp`,
+  `a_footprint_counts_shared_memory_once`.
+**2027-01-01: a name bound before its module is loaded is not lost in a released program (KI-515).** `load_section_entries` keeps an already defined data global (`reserve`), and looked it up with
+`env_get`, which answers with the value of a `binding` in force: the definition was skipped. It asks `global_beneath_bindings` now. Found by a game whose packed version died while loading. `defonce`
+asks `bound?`, which sees a `binding` too: not changed.

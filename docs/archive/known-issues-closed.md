@@ -16,6 +16,45 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-515 — ✅ FIXED 2027-01-01. A released program lost a `defdyn` name its module was first used under
+
+**Symptom.** "unbound symbol: mod/*name*", after a `(binding (mod/*name* …) …)` whose body was the first
+to use `mod` had ended. Only in a bundle with a startup image: `nest run` loads its modules another way,
+and `--brood-boot-check` loads every module first, outside any `binding`.
+
+**Cause.** `load_section_entries` (`boot/image.rs`) keeps a data global that is already defined, and
+looked it up with `env_get`, which answers with the value of a `binding` in force. The name looked
+defined, so its definition was skipped, and with the `binding` the only value went too.
+
+**Fix.** It asks `global_beneath_bindings`. `defonce` asks `bound?`, which sees a `binding` as well:
+not changed.
+
+**Guard.** `tests/startup_image_test.blsp`.
+
+## KI-514 — ✅ FIXED 2027-01-01. Memory pressure could stop a process that held little
+
+**Symptom.** The soft memory limit's line named a process that loaded modules as holding 9 556 421 MiB,
+and stopped it.
+
+**Cause.** `Heap::footprint` counted a shared blob once for every string of the heap that is a slice of
+it, and an append buffer likewise.
+
+**Fix.** Each counts once in each heap.
+
+**Guard.** `a_footprint_counts_shared_memory_once`.
+
+## KI-516 — ✅ FIXED 2027-01-01. `seq/pmap` waited for good for a worker that was stopped
+
+**Symptom.** A worker stopped before it answered, by the memory limit or an `exit` from elsewhere, left
+the caller of `seq/pmap` waiting with no end. A game's build stood still after the memory limit's line,
+every thread asleep: likely this, and not shown to be.
+
+**Cause.** The caller only counted replies, and nothing told it that a worker was gone.
+
+**Fix.** The workers are monitored, and the caller raises what one died of.
+
+**Guard.** `tests/library_gaps_test.blsp`.
+
 ## KI-513 — ✅ FIXED 2027-01-01. A damaged startup image was believed
 
 **Symptom.** One zero byte in the middle of a module's section: a table of numbers summed to 99,898,076.5625

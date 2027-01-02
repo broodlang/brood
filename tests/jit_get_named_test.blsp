@@ -1,0 +1,81 @@
+;;; `(get m :key)` in native code, where the key is a keyword written in the source: its id and
+;;; its hash are constants of the code (`brood_rt_map_get_named`), and the trie is walked by
+;;; `Heap::map_get_named`. A key that arrives as a value goes by `brood_rt_map_get` instead. The
+;;; two must answer alike for every map, and so must `keys`/`vals`, which walk no key at all.
+;;;
+;;; The TIER case asserts that such a read settles native and never leaves it; the VALUE cases
+;;; read through arms of their own, so a deopting receiver does not touch the tier case's arm.
+
+(defmodule jit-get-named-test (:use test) (:use suite-helpers))
+
+(defrecord gn-box (speed empty))
+(defrecord gn-asked (held))
+(impl Lookup
+  jit-get-named-test/gn-asked
+  (lookup-get (self key) (if (= key :speed) 77 nil))
+  (lookup-keys (self) [:speed]))
+
+(defn gn-hot (m) (get m :speed))
+(defn gn-by-value (m key) (get m key))
+(defn- gn-sum (m times total)
+  (if (= times 0) total (gn-sum m (- times 1) (check-allow :type-mismatch (+ total (gn-hot m))))))
+
+;; several names at once, so that they lie at different depths as the map grows
+(defn gn-four (m) [(get m :speed) (get m :offset) (get m :heading) (get m :missing)])
+(defn gn-four-by-value (m)
+  (into [] (seq/mapv [:speed :offset :heading :missing] (fn (key) (gn-by-value m key)))))
+(defn gn-any (m) (check-allow :type-mismatch (get m :speed)))
+
+(defn- gn-warm ()
+  (fold (range 3000)
+    nil
+    (fn (_acc _index) (gn-four {:speed 1}) (gn-by-value {:speed 1} :speed) (gn-any {:speed 1}))))
+
+(defn- gn-grown (size)
+  ;; a map of `size` other names, then the four that are read but one
+  (let (others (fold (range size) {} (fn (m index) (assoc m (keyword (str "other-" index)) index))))
+    (assoc others :speed 1.5 :offset [size] :heading nil)))
+
+(describe "a field read by a name written in the source, in native code"
+  (test "settles native and stays there, from a small map and a large one"
+    (when (%native-tier?)
+      (let (small {:speed 1} large (assoc (gn-grown 200) :speed 1))
+        (assert-settles-native gn-hot 1 (fn () (gn-sum small 300 0) (gn-sum large 300 0)))
+        (assert= 10000 (+ (gn-sum small 5000 0) (gn-sum large 5000 0)))
+        (let (state (%jit-arm-state gn-hot 1))
+          (assert= :native (get state :state))
+          (assert= 0 (get state :deopts-total))))))
+
+  (test "answers what a name handed over answers, whatever the size of the map"
+    (gn-warm)
+    (doseq (size (range 0 300 7))
+      (let (m (gn-grown size))
+        (assert= [1.5 [size] nil nil] (gn-four m))
+        (assert= (gn-four-by-value m) (gn-four m))
+        (assert= nil (get (gn-four (dissoc m :speed)) 0))
+        (assert= :new (get (gn-four (assoc m :speed :new)) 0)))))
+
+  (test "answers what the map lists, for keys that are no names beside it"
+    (gn-warm)
+    (let (mixed {:speed 9 'speed 1 "speed" 2 3 3 nil 4 [:speed] 5 1.5 6})
+      (assert= 9 (gn-any mixed))
+      (assert= nil (gn-any (dissoc mixed :speed)))))
+
+  (test "of nil is nil, of a record its field, and a custom record answers for itself"
+    (gn-warm)
+    (assert= nil (gn-any nil))
+    (assert= 5 (gn-any (gn-box 5 nil)))
+    (assert= 77 (gn-any (gn-asked 1))))
+
+  (test "of what has no names raises as `get` does"
+    (gn-warm)
+    (assert-error (gn-any [1 2]))
+    (assert-error (gn-any 5))))
+
+(describe "a field read by a name, across processes"
+  :isolated (test "is the same in every process, from a map sent and from a shared one"
+    (let (self (self) m (gn-grown 90))
+      (doseq (worker (range 8))
+        (spawn (do (gn-warm) (send self [worker (gn-four m)]))))
+      (doseq (worker (range 8))
+        (assert= [1.5 [90] nil nil] (receive ([^worker answer] answer) (after 20000 :late)))))))

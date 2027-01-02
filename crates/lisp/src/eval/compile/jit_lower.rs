@@ -875,6 +875,7 @@ fn jit_lower_arm_inner(
         thas: callbacks.table_has,
         tget: callbacks.table_get,
         mget: callbacks.map_get,
+        mgetnamed: callbacks.map_get_named,
         shas: callbacks.set_has,
         oopen: callbacks.opaque_open,
         tailnat: callbacks.tail_native,

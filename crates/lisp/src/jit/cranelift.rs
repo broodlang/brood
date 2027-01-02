@@ -160,6 +160,7 @@ fn callback_table() -> Vec<(&'static str, *const u8)> {
         brood_rt_vector_base,
         brood_rt_table_dense_base,
         brood_rt_map_get,
+        brood_rt_map_get_named,
         brood_rt_map_get3,
         brood_rt_vector_ref3,
         brood_rt_opaque_over,

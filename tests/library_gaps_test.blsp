@@ -106,6 +106,18 @@
     (assert= "X" (seq/postwalk "x" string/upper))
     (assert= 5 (seq/prewalk 5 identity))))
 
+;; the process that calls it, stopped from outside with `reason`, at work till then
+(defn- gaps-stopped (reason)
+  (let (worker (self))
+    (spawn (exit worker reason))
+    (proc/sleep test/*wait-ms*)))
+
+;; what `thunk` answers in a process of its own, or `:waits-for-good`
+(defn- gaps-in-time (thunk)
+  (let (me (self))
+    (spawn (send me [:gaps-answer (thunk)]))
+    (receive ([:gaps-answer answer] answer) (after test/*wait-ms* :waits-for-good))))
+
 (describe "seq/pmap"
   (test "maps in parallel and returns the results in order"
     (assert= (list 1 4 9) (seq/pmap [1 2 3] (fn (n) (* n n))))
@@ -124,7 +136,35 @@
                                     (catch e e)))
           "boom 2"))
     ;; …and the mailbox is clean: no stray reply is waiting
-    (assert= :quiet (receive (_ :stray) (after 100 :quiet)))))
+    (assert= :quiet (receive (_ :stray) (after 100 :quiet))))
+  ;; A caller that only counts replies waits for good for a worker that was stopped: the game
+  ;; sodium's build stood still like that whenever the memory limit stopped one of its workers.
+  (test "a worker stopped before it answered raises in the caller, and leaves nothing in its mailbox"
+    (let (answer (gaps-in-time (fn ()
+                                 (let (said (error-message (try
+                                                             (seq/pmap [1 2 3]
+                                                               (fn (n)
+                                                                 (if (= n 2) (gaps-stopped :kill) n)))
+                                                             (catch e e))))
+                                   [said (receive (_ :stray) (after 100 :quiet))]))))
+      (is (includes? (first answer) "item 1 was stopped"))
+      (assert= :quiet (second answer))))
+  (test "a worker stopped with an error raises that error"
+    (let (answer (gaps-in-time (fn ()
+                                 (try
+                                   (seq/pmap [1 2]
+                                     (fn (n)
+                                       (if (= n 2)
+                                         (gaps-stopped {:kind :runtime
+                                                        :message "no room"
+                                                        :code "E0043"})
+                                         n)))
+                                   (catch e (get e :code))))))
+      (assert= "E0043" answer)))
+  (test "a caller's own monitors are left to it"
+    (let ([_ watch] (spawn-monitor :done))
+      (assert= (list 2 3) (seq/pmap [1 2] inc))
+      (assert= :normal (receive ([:down ^watch _ reason] reason) (after test/*wait-ms* :lost))))))
 
 (describe "string/format — widths and justification (ADR-379)"
   (test "a width right-aligns any specifier; - left-aligns; 0 zero-fills"

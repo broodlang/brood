@@ -78,7 +78,11 @@ impl Heap {
     /// O(entries): the measure memory pressure compares processes by, not an observer's
     /// per-park figure (that is [`local_bytes`](Self::local_bytes)).
     pub fn footprint(&self) -> usize {
-        owned_bytes(&self.local) + self.old_opt().map_or(0, owned_bytes)
+        let mut counted = std::collections::HashSet::new();
+        owned_bytes(&self.local, &mut counted)
+            + self
+                .old_opt()
+                .map_or(0, |old| owned_bytes(old, &mut counted))
     }
 
     /// **`(hibernate)` — the opt-in deep shrink.** Unconditionally does everything
