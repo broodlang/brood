@@ -788,7 +788,9 @@ the record the next partial rebuild reads.
     sections))
 
 ;; Install the image at `path` (a file, or a `mem:` path a host provided) when its stamp is
-;; `fp` — the project's, or a release bundle's (ADR-484), which have no root on disk.
+;; `fp` — the project's, or a release bundle's (ADR-484), which have no root on disk. Nil, as for
+;; a stale one, when its root section is damaged (KI-513): nothing has been defined from it then,
+;; so the caller loads from source and writes the image again.
 (defn- image-install (path fp &optional choose)
   (let (idx (%image-index path fp))
     (cond
@@ -800,21 +802,23 @@ the record the next partial rebuild reads.
           ;; empty root one — which is how an imaged start came to restore the root section
           ;; and then load every module from source anyway.
           (%set-image-source! path (dissoc idx ""))
-          (let (root-sec (get idx ""))
-            (when root-sec
+          (let (root-sec (get idx "")
+                live (project-registry-snapshot)
+                loaded (or (nil? root-sec)
+                         (%image-load-section path (first root-sec) (second root-sec))))
+            (when (not loaded) (%set-image-source! path {}))
+            (when (and root-sec loaded)
               ;; The root section REPLACES every registry global with the image's value —
               ;; which cannot be allowed to erase what modules loaded BEFORE this point had
               ;; registered (KI-89): `nest` boots with `datetime`, `io`, `project` … already
               ;; loaded, and their impls were being wiped by an image whose `*impls*` did not
               ;; happen to contain them (it did by accident before write-time pruning; with
               ;; it, `Temporal/->iso` lost its `:datetime/date` impl on every imaged boot).
-              ;; So: snapshot the live registries, load the section, merge the live entries
+              ;; So: snapshot the live registries first, load the section, merge the live entries
               ;; back — live wins on a conflict, because it is the loaded module's own word.
-              (let (live (project-registry-snapshot))
-                (%image-load-section path (first root-sec) (second root-sec))
-                ;; Before the merge: a list member's credit names its position as written.
-                (image-credit-writes! live)
-                (project-registry-merge-live! live))
+              ;; Before the merge: a list member's credit names its position as written.
+              (image-credit-writes! live)
+              (project-registry-merge-live! live)
               ;; A partial rebuild (ADR-419) decides which sections to keep HERE: it needs the
               ;; recorded edges the root section just brought, and the replay below must not
               ;; materialise a section it is about to drop.
@@ -824,8 +828,8 @@ the record the next partial rebuild reads.
               ;; own load-time requires are recorded under `""` and have to be replayed here
               ;; (KI-37). A module's edges are replayed by `require` when its section
               ;; materialises; the root section has no `require` to hang them on.
-              (fold (or (get *require-edges* "") nil) nil (fn (_ d) (require-one d)))))
-          (count idx)))))
+              (fold (or (get *require-edges* "") nil) nil (fn (_ d) (require-one d))))
+            (when loaded (count idx)))))))
 
 ;; ── The partial rebuild (ADR-419, ADR-964) ────────────────────────────────────
 ;; An edit used to throw the whole image away: the next start loaded every module from source

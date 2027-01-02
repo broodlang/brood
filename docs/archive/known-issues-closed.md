@@ -16,6 +16,25 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-513 — ✅ FIXED 2027-01-01. A damaged startup image was believed
+
+**Symptom.** One zero byte in the middle of a module's section: a table of numbers summed to 99,898,076.5625
+where 99,900,000 was right, with exit 0. 400 zero bytes there: `require: module 'big/figures' did not decode
+from the image …; rebuild the image`, at every start, and nothing said how. 40 in the directory: `entry fn
+'main' is not defined`. Found by damaging an image by hand; no report of one in the wild.
+
+**Cause.** The fingerprint in the header says what an image was made from, not whether it still reads as it was
+written. A section that decoded was taken, and the answer for the root section was not looked at.
+
+**Fix.** Each section, and the directory, ends in a CRC-32 of its bytes as stored (image v16), checked before
+anything is defined from it. Damage to the directory or the root section is a stale image: loaded from source
+and written again in that start. Damage to a module's section, met when something first requires it, deletes the
+file, says so, and the next start writes it again; so too for the stdlib's image in `~/.cache/brood`. An image
+inside a released program is that program's own file, and it says to get it again.
+
+**Guard.** `a_damaged_image_is_never_believed_and_never_stays` in `crates/nest/tests/startup_image.rs`, and
+`one_wrong_byte_anywhere_is_found` in `boot/image/packed.rs`.
+
 ## KI-512 — ✅ FIXED 2027-01-01. `nest mcp`'s `callers` left uses out
 
 **Symptom.** With `area` defined in `shapes` and used bare there and in files that `:use` it, `callers` of

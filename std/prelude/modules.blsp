@@ -707,6 +707,21 @@ actually materialises."
 did, as opposed to what is on disk now. See [[stdimage/status]], which reports both."
   *std-image-installed*)
 
+(defn- %damaged-image! (path)
+  "Raise that the image at `path` is damaged, after deleting it: it is a cache, and a start
+without it loads from source and writes it again. Left there, it would fail every start
+(KI-513). One under `mem:` is part of a released program, which is then damaged itself."
+  (if (or (= path "mem:bundle-image") (= path "mem:std-image"))
+    (error "this program's file is damaged (its startup image does not read back); get it again")
+    (do
+      ;; check-allow :discarded-catch — a directory that cannot be written keeps the file
+      (check-allow :discarded-catch (try (file/rm path) (catch _ nil)))
+      (error "the startup image "
+        path
+        (if (file/exists? path)
+          " is damaged; delete it"
+          " was damaged and is deleted; run this again")))))
+
 (defn- %std-image-tables! ()
   "Load the image's three bookkeeping sections — require-edges, ability impls, other
 registrations — the first time a module actually materialises, and clear the stash so later
@@ -719,7 +734,8 @@ will never consult."
     (let (path (get *std-image-sections* "path"))
       (doseq (k ["%std-edges" "%std-impls" "%std-regs"])
         (let (sec (get *std-image-sections* k))
-          (when sec (%image-load-section path (first sec) (second sec)))))
+          (when (and sec (not (%image-load-section path (first sec) (second sec))))
+            (%damaged-image! path))))
       (def- *std-image-sections* nil))))
 
 (defn- %std-edges-for (key)
@@ -1221,11 +1237,7 @@ not a header, or does not read: the load itself reports a malformed one."
                        (second sec)
                        (not (nil? embedded))
                        (if embedded (->string key) (or (get *module-files* key) (->string key)))))
-            (error "require: module '"
-              (->string key)
-              "' did not decode from the image "
-              img-path
-              "; rebuild the image"))
+            (%damaged-image! img-path))
           (when (%getenv "BROOD_IMAGE_TRACE") (%eprint (str "[image] " (->string key) "\n")))
           ;; `provide` after all of it: it is what makes `require-one` return immediately for
           ;; every other process, so providing earlier publishes a module whose dependencies

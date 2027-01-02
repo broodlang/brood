@@ -24,7 +24,7 @@
 (defn- try-require (key)
   (try
     (do (require-one key) :provided)
-    (catch e (if (includes? (error-message e) "did not decode") :refused (error-message e)))))
+    (catch e (if (includes? (error-message e) "startup image") :refused (error-message e)))))
 
 (describe "an image section that does not decode"
   :isolated (test "refuses the module instead of providing it with names missing"

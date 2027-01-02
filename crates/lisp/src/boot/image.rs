@@ -130,13 +130,14 @@ pub(crate) fn register(primitives: &mut crate::builtins::Primitives) {
 /// under the bare name, where nothing looks for them any more: every alias in it would read as
 /// an unknown type. The bump makes such an image stale instead.
 /// v14 adds `KIND_FOREIGN_SIG` (KI-424). A v13 reader would decode its declarer as the value.
-/// v15 stores a section plain or packed (`packed`, ADR-1041): its entry count, then its form. A
-/// build without the `image-compression` feature writes and reads the plain form alone, under a
+/// v15 stores a section plain or packed (`packed`, ADR-1041): its entry count, then its form.
+/// v16 ends each section, and the directory, in a checksum (KI-513).
+/// A build without the `image-compression` feature writes and reads the plain form alone, under a
 /// magic of its own, so it takes a packed image for a stale one and never for a broken one.
 #[cfg(feature = "image-compression")]
-const MAGIC: &[u8] = b"brood-image-v15-lz4\n";
+const MAGIC: &[u8] = b"brood-image-v16-lz4\n";
 #[cfg(not(feature = "image-compression"))]
-const MAGIC: &[u8] = b"brood-image-v15\n";
+const MAGIC: &[u8] = b"brood-image-v16\n";
 
 /// Entry kinds inside a section.
 const KIND_GLOBAL: u8 = 0;
@@ -645,6 +646,7 @@ pub(crate) fn image_write(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
             }
         }
     }
+    packed::seal(&mut body, directory_offset as usize);
     put_u64(&mut body, directory_offset);
 
     let t_io = web_time::Instant::now();
@@ -816,7 +818,8 @@ fn old_footer(file: &ImageFile) -> OldFooter {
             file,
             directory_offset,
             (size - 8 - directory_offset) as usize,
-        )?;
+        )
+        .and_then(packed::unseal)?;
         let mut r = Cursor::new(bytes);
         let sections = get_u32(&mut r)?;
         for _ in 0..sections {
@@ -963,7 +966,8 @@ pub(crate) fn image_index(args: &[Value], _: EnvId, heap: &mut Heap) -> LispResu
         &file,
         directory_offset,
         (size - 8 - directory_offset) as usize,
-    ) else {
+    )
+    .and_then(packed::unseal) else {
         return Ok(Value::Nil);
     };
     // A directory entry is at least a string length + offset + length (16 bytes), so the

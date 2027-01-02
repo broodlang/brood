@@ -5973,3 +5973,5 @@ passed over, as editors add their own.
 **2027-01-01: `http/serve` refuses a body cut short.** It handed the handler as much as had come, which a handler cannot tell from a whole upload. A body that ends before its `Content-Length` is answered 400, one that stops coming 408. Breaking for a handler that took part of a body on purpose.
 
 **2027-01-01: `nest deploy` names what only a restart takes.** It said "already runs the current files" when `project.blsp`, a `:path` dependency's module or a deleted one had changed.
+
+**2027-01-01: a damaged startup image is noticed (KI-513).** One wrong byte in one changed a number in a program's data. Each part of an image has a checksum now (format v16), and a damaged image is made again. Found by damaging one by hand, after packing them (ADR-1041).

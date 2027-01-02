@@ -920,3 +920,96 @@ fn a_tooling_image_started_from_the_image_knows_it_is_current() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Where each part of the image `bytes` lies: its sections by name ("" is the shared one), and
+/// its directory as "directory".
+fn image_parts(bytes: &[u8]) -> Vec<(String, std::ops::Range<usize>)> {
+    let end = bytes.len() - 8;
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+    let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap()) as usize;
+    let directory = long(end);
+    let mut parts = vec![("directory".to_string(), directory..end)];
+    let mut at = directory + 4;
+    for _ in 0..word(directory) {
+        let length = word(at);
+        let name = String::from_utf8(bytes[at + 4..at + 4 + length].to_vec()).unwrap();
+        at += 4 + length;
+        parts.push((name, long(at)..long(at) + word(at + 8)));
+        at += 12;
+    }
+    parts
+}
+
+/// KI-513: an image is a cache, and one wrong byte of it changed a number in the program's own
+/// table, made every start fail, or lost the entry point, by where it was. What every start needs
+/// is loaded from source again there and then; a module's is said, and gone by the next start.
+#[test]
+fn a_damaged_image_is_never_believed_and_never_stays() {
+    let dir = scratch("damaged");
+    write(
+        &dir,
+        "project.blsp",
+        "(project\n  :name demo\n  :main app)\n",
+    );
+    write(
+        &dir,
+        "src/figures.blsp",
+        "(defmodule figures)\n\
+         (def large (into [] (mapcat (range 300) (fn (_) (map (range 1000) (fn (index) (* 0.5 index)))))))\n",
+    );
+    write(
+        &dir,
+        "src/app.blsp",
+        "(defmodule app (:use figures))\n(defn main () (io/puts \"total\" (fold large 0 +)))\n",
+    );
+    const RIGHT: &str = "total 74925000.0";
+    assert!(nest_run(&dir).contains(RIGHT));
+    let image = std::fs::read_dir(dir.join(".brood"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            name.starts_with("image-") && name.ends_with(".bin")
+        })
+        .expect("the run wrote an image");
+
+    for part in ["", "directory", "demo/figures", "demo/app"] {
+        let served = nest_run(&dir);
+        assert!(
+            served.contains(RIGHT) && !served.contains("Building"),
+            "{served}"
+        );
+        let mut bytes = std::fs::read(&image).unwrap();
+        let (_, range) = image_parts(&bytes)
+            .into_iter()
+            .find(|(name, _)| name == part)
+            .expect("the part");
+        bytes[range.start + range.len() / 2] ^= 1;
+        std::fs::write(&image, &bytes).unwrap();
+
+        let out = Command::new(env!("CARGO_BIN_EXE_nest"))
+            .arg("run")
+            .current_dir(&dir)
+            .output()
+            .expect("spawn nest");
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        if part.starts_with("demo/") {
+            assert!(!out.status.success(), "{part}: {said}");
+            assert!(
+                said.contains("was damaged and is deleted"),
+                "{part}: {said}"
+            );
+            assert!(!said.contains("total"), "{part}: {said}");
+        } else {
+            assert!(out.status.success(), "{part:?}: {said}");
+            assert!(said.contains("Building"), "{part:?}: {said}");
+            assert!(said.contains(RIGHT), "{part:?}: {said}");
+        }
+        assert!(nest_run(&dir).contains(RIGHT), "{part:?}: the start after");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
