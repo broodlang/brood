@@ -16,6 +16,18 @@ app is told with `[:display-degraded {:what :texture …}]`, once for each. `BRO
 
 **Guard.** `a_texture_the_card_does_not_make_is_not_kept_and_ends_nothing_on_the_gpu`.
 
+## KI-518 — ✅ FIXED 2027-01-02. A save could take a running program's definitions away for a moment
+
+**Symptom.** CI's `reload_watch_test` failed once, and passed on the retry, with `unbound symbol: rwt-val2 (removed by reflect/undef; …)`, right after the
+test had saved the file that defines the name. Under `nest run --watch` a program could meet the same.
+
+**Cause.** A save by `file/spit`, and by many editors, empties the file and then writes it. The watcher looks four times a second; a look between the two
+loaded an empty file, and a reload removes the names its file no longer defines (ADR-1018). The next look put them back.
+
+**Fix.** `settled-mtime` in `std/tool/reload.blsp`: a changed file is loaded once its date and size are the same at two looks 50 ms apart.
+
+**Guard.** `tests/reload_watch_test.blsp`, "the program keeps its definitions while the file is empty". It holds the file empty; without the wait it fails with CI's message.
+
 ## KI-517 — ✅ FIXED 2027-01-02. An offloaded call's error was not the error it raised
 
 **Symptom.** `(try (proc/offload file/slurp-bytes "/nope") (catch e (error-message e)))` gave `"[:error {:code …}]"`, and `(get e :code)` was nil.

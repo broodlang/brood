@@ -4,6 +4,32 @@ All notable changes to the Brood toolchain (`brood`, `nest`, `brood-lsp`) are
 recorded here. Versions follow [semver](https://semver.org); the full
 engineering narrative lives in [`docs/devlog.md`](docs/devlog.md).
 
+## v0.62.1 — windows that do not hold up other processes, quicker field reads, and fixes
+
+Nothing in an existing program has to change, and 0.62.1 and 0.62.0 nodes link.
+
+### Fixed
+
+- **`gui/kernel` holds up only the process that calls it.** A program that sent its models to the window from many processes
+  at once stopped every other process until the window had taken them. (ADR-1049)
+- **`nest run --watch` waits for a save to be over.** A look at a file that was emptied and not yet written took its
+  definitions from the running program until the next look. (KI-518)
+- **An error out of `proc/offload` or `io/read-line` is the error that was raised**, not `[:error map]`, so `error-message`
+  and `(get e :code)` answer as they do for any other. (KI-517)
+- **`seq/pmap` raises when one of its workers is stopped** before it answered; it waited for good. (KI-516)
+- **A `defdyn` name bound before its module is loaded keeps its definition** in a released program. (KI-515)
+- **Under memory pressure the process that holds the most is the one stopped.** Memory that many values share was counted
+  once for each of them. (KI-514)
+- **A construct Brood does not have gets its hint inside a module too**, and the one for `loop` shows a named `fn`.
+
+### Faster
+
+- **`(get m :key)` with the key written in the source** takes about a third of the time on a map of 74 fields.
+- **`<`, `>`, `<=`, `>=` and `=` of three arguments** make no list: 5 to 8 ns, where it was about 400.
+- **A decimal number in a `table`** is stored in 44 ns, where it was 89, and read in 139, where it was about 205. Processes that
+  read at once do not wait for each other. (ADR-1047)
+- `seq/pmap` costs about a quarter more for each item, for watching its workers.
+
 ## v0.62.0 — deploy into a running program and take it back, opaque records, failures that are not branched on
 
 ### What an existing program has to change
