@@ -104,6 +104,14 @@ pub(super) fn register(primitives: &mut super::Primitives) {
         load,
     );
     primitives.def(
+        "%load-source",
+        Arity::exact(2),
+        Sig::new(vec![string, string], any),
+        &["path", "text"],
+        "`reflect/load` of the file at `path` as if it held `text`; the file is not read. What takes a program back to sources that are no longer on disk.",
+        load_source_text,
+    );
+    primitives.def(
         "%run-program-file",
         Arity::exact(1),
         Sig::new(vec![string], any),
@@ -510,19 +518,32 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
         LispError::runtime(format!("reflect/load: cannot read {}: {}", path, e))
             .with_code(crate::error::error_codes::FILE_IO)
     })?;
+    load_source(&path, &src, env, heap)
+}
+
+/// `(%load-source path text)`: `reflect/load` of the file `path` as it would be with `text` in it.
+/// What puts a program back on sources that are no longer on disk (`project/reload-sources`).
+pub(super) fn load_source_text(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
+    let path = expect_string(heap, "%load-source", arg(args, 0))?;
+    let src = expect_string(heap, "%load-source", arg(args, 1))?;
+    let _loading = crate::core::alloc::LoadingNote::enter(&path);
+    load_source(&path, &src, env, heap)
+}
+
+fn load_source(path: &str, src: &str, env: EnvId, heap: &mut Heap) -> LispResult {
     // The file must be CURRENT before the READ, not just before the eval: the reader
     // stamps every form's position record with `current_source_file` at read time, so a
     // read-then-set ordering would give every loaded form the CALLER's file (or none) at
     // birth — and rebuilds copy that original record (ADR-297), breaking
     // coverage/attribution for loaded modules.
-    let prev = heap.set_current_file(Some(path.clone()));
+    let prev = heap.set_current_file(Some(path.to_string()));
     // Read positioned so errors point at a line; tag every error with the file
     // (`FILE:LINE:COL:`, see docs/tooling.md).
-    let forms = match reader::read_all_positioned(heap, &src) {
+    let forms = match reader::read_all_positioned(heap, src) {
         Ok(f) => f,
         Err(e) => {
             heap.set_current_file(prev);
-            return Err(e.or_file(path.clone()));
+            return Err(e.or_file(path.to_string()));
         }
     };
     let root = heap.env_root(env);
@@ -539,9 +560,9 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
     // module to credit: it credits the FILE, by its absolute path (ADR-582), so what a
     // plugin's loose file registered can be found and taken back like a module's.
     if !declares_module {
-        let absolute = std::path::absolute(&path)
+        let absolute = std::path::absolute(path)
             .map(|p| p.to_string_lossy().into_owned())
-            .unwrap_or_else(|_| path.clone());
+            .unwrap_or_else(|_| path.to_string());
         scope.credit_file(crate::core::value::intern(&absolute));
     }
     let heap = scope.heap();
@@ -611,7 +632,7 @@ pub(super) fn load(args: &[Value], env: EnvId, heap: &mut Heap) -> LispResult {
                 heap.note_definition(f, pos);
                 crate::eval::eval(heap, f, root)
             })
-            .map_err(|e| e.or_pos(pos).or_file(path.clone()));
+            .map_err(|e| e.or_pos(pos).or_file(path.to_string()));
         if result.is_err() {
             break;
         }

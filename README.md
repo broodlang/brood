@@ -227,7 +227,7 @@ from a project directory (`nest new <name>` scaffolds one):
 | `nest completions [shell]` | Print a shell integration script enabling TAB completion for `nest`. |
 | `nest grammar [target]` | Generate an editor syntax grammar (see below). |
 | `nest mcp` | Serve the project over MCP on stdio (see below). |
-| `nest deploy NAME` | Load the changed files into a running program, once they pass the check. |
+| `nest deploy NAME` | Load the changed files into a running program, once they pass the check; `--undo` takes the last one back. |
 | `nest observe` | A full-screen TUI process observer. |
 | `nest dap` | A Debug Adapter Protocol server on TCP: VS Code, Emacs (dape), Neovim and Zed debug a Brood program (ADR-452). |
 | `nest profile FILE` | Run FILE under the sampling profiler: print the top functions by self and total time, and write folded stacks for flamegraph.pl / inferno / speedscope. |

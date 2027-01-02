@@ -127,6 +127,95 @@
       (assert= (call server :value) 1)
       (stop server))))
 
+(defn- old-and-new (name back)
+  ;; `name` with a number for its state, then with a map, and `back` as the way back
+  [(str "(gen/defserver " name " (n) (query :value n))")
+    (str "(gen/defserver "
+      name " (s) (cast :inc (update s :count inc)) (query :value s)"
+      " (code-change old {:count old}) " back ")")])
+
+(defn- take-back (name source & kept)
+  ;; as `project/reload-sources` loads: staged, then settled, then published. Such a load outlasts
+  ;; the test's own copy of the globals, so the servers are not named at the root.
+  (downgrade (named name)
+    (fn (settle) (%with-load-journal (fn () (reflect/eval-string source) (settle))))
+    (or (first kept) [])))
+
+(describe "gen/downgrade"
+  :isolated (test "a server goes back to the code before with what it learnt since"
+    (let ([old new] (old-and-new "upgrade-test/down-a" "(downgrade s (get s :count))")
+          server (start-fresh old "upgrade-test/down-a" 5))
+      (upgrade (named 'upgrade-test/down-a) (define new))
+      (cast server :inc)
+      (assert= (call server :value) {:count 6})
+      (assert= (take-back 'upgrade-test/down-a old) {:failed [] :late [] :upgraded [server]})
+      (assert= (call server :value) 6)
+      (stop server)))
+
+  (test "one without the clause, or whose clause raises, keeps every server and the code"
+    (doseq ([name back said]
+             [["upgrade-test/down-b" "" "no `downgrade` clause"]
+               ["upgrade-test/down-c" "(downgrade s (error \"no way back\"))" "no way back"]])
+      (let ([old new] (old-and-new name back)
+            server (start-fresh old name 1)
+            twin (start (reflect/eval-string name) 2))
+        (upgrade (named (symbol name)) (define new))
+        (is (includes? (error-of (take-back (symbol name) old)) said))
+        (assert= (map [server twin] (fn (pid) (call pid :value))) (list {:count 1} {:count 2}))
+        (cast server :inc)
+        (assert= (call server :value) {:count 2})
+        (each [server twin] stop))))
+
+  (test "a server whose code-change raised kept its state, and has no way back to go"
+    (let ([old _] (old-and-new "upgrade-test/down-d" "")
+          server (start-fresh old "upgrade-test/down-d" 1)
+          report (upgrade (named 'upgrade-test/down-d)
+                   (define "(gen/defserver upgrade-test/down-d (n) (query :value n) (code-change old (error \"cannot\")))")))
+      (take-back 'upgrade-test/down-d old (map (get report :failed) first))
+      (assert= (call server :value) 1)
+      (stop server)))
+
+  (test "a busy server that has a state to take back is refused, one that has none is not"
+    (let (me (self)
+          waits "(cast [:wait from] (do (send from :in) (receive (:go nil)) s))"
+          old (str "(gen/defserver upgrade-test/down-e (s) (query :value s) " waits ")")
+          new (str "(gen/defserver upgrade-test/down-e (s) (query :value s) "
+                waits " (code-change old [old]) (downgrade s (first s)))")
+          server (start-fresh old "upgrade-test/down-e" 1))
+      (upgrade (named 'upgrade-test/down-e) (define new))
+      (cast server [:wait me])
+      (receive (:in nil))
+      (assert= (error-of (take-back 'upgrade-test/down-e old)) "upgrade-test/down-e is busy")
+      (send server :go)
+      (assert= (call server :value) [1])
+      (cast server [:wait me])
+      (receive (:in nil))
+      ;; the clause stays as it is: there is nothing to go back from
+      (assert= (take-back 'upgrade-test/down-e new) {:failed [] :late [server] :upgraded []})
+      (send server :go)
+      (assert= (call server :value) [1])
+      (stop server)))
+
+  (test "a clause that was there before the deploy is not run"
+    (let (source (fn (extra)
+                   (str "(gen/defserver upgrade-test/down-f (s) (query :value s) "
+                     extra " (code-change old [old]) (downgrade s :ran))"))
+          server (start-fresh (source "") "upgrade-test/down-f" 1))
+      (upgrade (named 'upgrade-test/down-f) (define (source "(query :more 1)")))
+      (take-back 'upgrade-test/down-f (source ""))
+      (assert= (call server :value) 1)
+      (stop server)))
+
+  (test "many servers go back, each to its own state"
+    (let ([old new] (old-and-new "upgrade-test/down-g" "(downgrade s (get s :count))")
+          _ (reflect/eval-string old)
+          servers (into []
+                    (map (range 50) (fn (n) (start (reflect/eval-string "upgrade-test/down-g") n)))))
+      (upgrade (named 'upgrade-test/down-g) (define new))
+      (assert= (count (get (take-back 'upgrade-test/down-g old) :upgraded)) 50)
+      (assert= (into [] (map servers (fn (server) (call server :value)))) (into [] (range 50)))
+      (each servers stop))))
+
 (describe "a server says what it is"
   (test "proc/label and proc/info name the definition, by its module"
     (let (server (start labelled 1))

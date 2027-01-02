@@ -35,7 +35,7 @@
   "The server framework: a server carries one immutable state value
 through a tail-recursive `receive` loop, and `defserver` declares how it handles each
 kind of message — CAST (async), CALL (sync), QUERY (sync, read-only), INFO (anything
-else), plus the `init` / `terminate` / `code-change` lifecycle clauses.
+else), plus the `init` / `terminate` / `code-change` / `downgrade` lifecycle clauses.
 
     (defserver counter (n)
       (cast  :inc   (+ n 1))       ; body => next state
@@ -244,19 +244,41 @@ the caller's.
 
     (gen/upgrade (fn (name) (= name 'shop/cart)) (fn () (system/reload-defs \"src/cart.blsp\")))
                                         ;~> {:failed [] :late [] :upgraded [#<pid …>]}"
+  (replace-code server? (fn (_) (publish)) :changed []))
+
+(defn downgrade (server?: (symbol -> any) load: (any -> any) kept:any)
+  "Put running servers back on the code from before an `upgrade`, and their state with them.
+`load` defines the old code in one load that is published whole, and before that calls the
+function it is given. That is when each paused server whose `code-change` clause goes away
+puts its state through its `downgrade` clause, which is in the code being undone, like the
+`code-change` it is the way back from.
+
+When one has no such clause, raises in it or is busy, this raises and nothing has changed:
+the code stays, and so does every server's state. `kept` holds the pids that never took the
+new state (`upgrade`'s `:failed`). Answers what `upgrade` does.
+
+`nest deploy NAME --undo` does this for the servers of the files it takes back.
+
+    (gen/downgrade (fn (name) (= name 'shop/cart))
+      (fn (settle) (project/reload-sources before settle))
+      [])                               ;~> {:failed [] :late [] :upgraded [#<pid …>]}"
+  (replace-code server? load :back kept))
+
+;; What `upgrade` and `downgrade` share: `how` is what the servers are told when `load` is done.
+(defn- replace-code (server? load how kept)
   (let (me (self)
         servers (into []
                   (seq/filter (proc/list)
                     (fn (pid)
                       (let (name (proc/label pid)) (and name (not (= pid me)) (server? name)))))))
     (if (empty? servers)
-      (do (publish) {:failed [] :late [] :upgraded []})
-      (upgrade-paused servers publish))))
+      (do (load (fn () nil)) {:failed [] :late [] :upgraded []})
+      (replace-paused servers load how kept))))
 
 ;; A process of its own does the pausing, so what a late server answers goes to a process that
 ;; has ended and not to the caller's mailbox. It watches the caller, and the servers watch it:
 ;; whichever dies, they go on.
-(defn- upgrade-paused (servers publish)
+(defn- replace-paused (servers load how kept)
   (let (me (self)
         texts (migration-texts servers)
         [helper watch] (spawn-monitor (run-upgrade me servers texts)))
@@ -264,13 +286,15 @@ the caller's.
       ([:$paused ^helper] nil)
       ([:down ^watch _ reason] (error "gen/upgrade: " (pr-str reason))))
     (try
-      (publish)
+      (load (fn () (settle-states helper watch texts kept)))
       (catch failure
         (do
-          (send helper [:$published :same])
-          (upgrade-report helper watch)
+          ;; its end was the failure, perhaps, and is said already
+          (when (proc/alive? helper)
+            (send helper [:$published :same])
+            (upgrade-report helper watch))
           (throw failure))))
-    (send helper [:$published :changed])
+    (send helper [:$published how])
     (upgrade-report helper watch)))
 
 (defn- upgrade-report (helper watch)
@@ -279,6 +303,26 @@ the caller's.
       (receive ([:down ^watch _ _] nil) (after 0 nil))
       report)
     ([:down ^watch _ reason] (error "gen/upgrade: " (pr-str reason)))))
+
+;; Called by a `downgrade`'s load, when the old code is read by this process and by no other yet:
+;; the servers still run the code being undone, whose `downgrade` clauses these are.
+(defn- settle-states (helper watch texts kept)
+  (let (names (into #{}
+                (seq/keep (seq texts)
+                  (fn ([name text])
+                    (when (and (not (= text (earlier-migration-text name))) text) name)))))
+    (when (not (empty? names))
+      (send helper [:$settle names kept])
+      (receive
+        ([:$settled ^helper nil] nil)
+        ([:$settled ^helper problem] (error problem))
+        ([:down ^watch _ reason] (error "gen/downgrade: " (pr-str reason)))))))
+
+(defn- earlier-migration-text (name)
+  (let (server (try
+                 (reflect/eval name)
+                 (catch _ (error name " is running, and the earlier code has no such server"))))
+    (server :$migration nil)))
 
 ;; name -> the text of its `code-change` clause now, before the new code is defined.
 (defn- migration-texts (servers)
@@ -298,12 +342,40 @@ the caller's.
                      ([:down ^watch _ _] false)
                      (after (math/max 0 (- deadline (os/now))) false)))))
     (send caller [:$paused (self)])
-    (let (how (receive
-                ([:$published how] how)
-                ([:down ^caller-watch _ _] :same)))
+    (let (how (await-published caller caller-watch paused watched))
       (doseq ([pid watch] watched)
         (send pid [:$resume watch how (get texts (proc/label pid))]))
       (send caller [:$report (self) (upgrade-answers paused watched)]))))
+
+(defn- await-published (caller caller-watch paused watched)
+  (receive
+    ([:$published how] how)
+    ([:$settle names kept]
+      (send caller [:$settled (self) (settle-problem paused watched names kept)])
+      (await-published caller caller-watch paused watched))
+    ([:down ^caller-watch _ _] :same)))
+
+(defn- settle-problem (paused watched names kept)
+  "Have each server of one of `names` but the `kept` work out its earlier state. Why they cannot all
+do so, or nil."
+  (let (wanted (seq/filter watched
+                 (fn ([pid _]) (and (contains? names (proc/label pid)) (not (includes? kept pid)))))
+        busy (seq/find wanted
+               (fn (entry) (and (not (includes? paused entry)) (proc/alive? (first entry))))))
+    (if busy
+      (str (proc/label (first busy)) " is busy")
+      (do
+        (doseq ([pid watch] wanted) (send pid [:$downgrade watch]))
+        (let (deadline (+ (os/now) *migrate-ms*))
+          (fold wanted
+            nil
+            (fn (problem [pid watch])
+              (or problem
+                (receive
+                  ([:$downgraded ^watch answer] (when answer (str (proc/label pid) ": " answer)))
+                  (after (math/max 0 (- deadline (os/now)))
+                    (when (proc/alive? pid)
+                      (str (proc/label pid) " is still in its `downgrade`"))))))))))))
 
 (defn- upgrade-answers (paused watched)
   (let (deadline (+ (os/now) *migrate-ms*)
@@ -322,28 +394,40 @@ the caller's.
           (after (math/max 0 (- deadline (os/now)))
             (update report :late (fn (pids) (conj pids pid)))))))))
 
-(defn %pause (from ref)
-  "Wait, in a server asked to, until the new code is defined. Internal: what a `defserver`
-expands to; answers the token `gen/%migrate` takes.
+(defn %pause (from ref downgrade)
+  "Wait, in a server asked to, until the other code is defined. Internal: what a `defserver`
+expands to; answers the token `gen/%migrate` takes. `downgrade` is called, with no argument, for
+the state to go back to, if that is asked for meanwhile.
 
-    (gen/%pause upgrader ref)   ;~> [:changed upgrader ref nil]"
+    (gen/%pause upgrader ref (fn () 1))   ;~> [:changed upgrader ref nil nil]"
   (let (watch (monitor from))
     (send from [:$suspended ref])
-    (receive
-      ([:$resume ^ref how text] (demonitor watch)
-        (receive ([:down ^watch _ _] nil) (after 0 nil))
-        [how from ref text])
-      ([:down ^watch _ _] [:same from ref nil]))))
+    (await-resume from ref downgrade watch nil)))
+
+;; `earlier` is `[state]` once the state to go back to is worked out.
+(defn- await-resume (from ref downgrade watch earlier)
+  (receive
+    ([:$resume ^ref how text] (demonitor watch)
+      (receive ([:down ^watch _ _] nil) (after 0 nil))
+      [how from ref text earlier])
+    ([:$downgrade ^ref]
+      (let ([found problem] (try [[(downgrade)] nil] (catch e [nil (error-message e)])))
+        (send from [:$downgraded ref problem])
+        (await-resume from ref downgrade watch found)))
+    ([:down ^watch _ _] [:same from ref nil nil])))
 
 (defn %migrate (state token text migration)
   "The state a paused server goes on with: `state`, or what `migration` makes of it when the
-code changed and `text`, the clause's, is not the one from before. Internal.
+code changed and `text`, the clause's, is not the one from before, or the one it goes back to
+with the code. Internal.
 
-    (gen/%migrate 1 [:same upgrader ref nil] nil nil)   ;~> 1, and `upgrader` is told"
-  (let ([how from ref old-text] token
-        [next problem] (if (and migration (= how :changed) (not (= text old-text)))
-                         (try [(migration state) nil] (catch e [state (error-message e)]))
-                         [state nil]))
+    (gen/%migrate 1 [:same upgrader ref nil nil] nil nil)   ;~> 1, and `upgrader` is told"
+  (let ([how from ref old-text earlier] token
+        [next problem] (cond
+                         (and (= how :back) earlier) [(first earlier) nil]
+                         (and migration (= how :changed) (not (= text old-text)))
+                           (try [(migration state) nil] (catch e [state (error-message e)]))
+                         else [state nil]))
     (send from [:$resumed ref problem])
     next))
 
@@ -430,12 +514,13 @@ receive loop. Message clauses are `(cast PATTERN body…)` — body is the next
 state — `(call PATTERN body…)` — body is `[reply next-state]` — `(query PATTERN
 body…)` — body is just the reply, state unchanged — or `(info PATTERN body…)` —
 matches a message that is no cast/call (a `[:down …]`, `[:EXIT …]`, timer tick,
-or plain send), body is the next state. Three optional lifecycle clauses may appear
+or plain send), body is the next state. Four optional lifecycle clauses may appear
 in any position: `(init body…)` runs once at startup (sees the state param,
 returns the initial state), `(terminate reason body…)` runs on `(stop)`, and
 `(code-change old-state body…)` runs on `(code-change pid)` — it binds the current
 state and returns the migrated state, the hand-off a long-lived server needs to
-reshape its state after a hot reload (ADR-013). An optional leading string is the
+reshape its state after a hot reload (ADR-013). `(downgrade new-state body…)` is its way
+back, for an undone deploy (`gen/downgrade`): it returns the state as it was before. An optional leading string is the
 server's docstring. `(stop pid)` always ends the loop, and a message matched by no
 clause is dropped (so the mailbox can't leak)."
   ;; Peel an optional leading docstring so it stays the generated defn's docstring
@@ -447,9 +532,10 @@ clause is dropped (so the mailbox can't leak)."
         init-clause (seq/find clauses (fn (c) (= (first c) 'init)))
         term-clause (seq/find clauses (fn (c) (= (first c) 'terminate)))
         cc-clause (seq/find clauses (fn (c) (= (first c) 'code-change)))
+        back-clause (seq/find clauses (fn (c) (= (first c) 'downgrade)))
         msg-clauses (seq/filter clauses
                       (fn (c)
-                        (not (includes? (list 'init 'terminate 'code-change) (first c)))))
+                        (not (includes? (list 'init 'terminate 'code-change 'downgrade) (first c)))))
         ;; Envelope clauses (cast/call/query) are matched BEFORE info clauses,
         ;; regardless of declaration order, so a broad `info` pattern can never
         ;; swallow a `[:$call …]` / `[:$cast …]` envelope (receive is first-match).
@@ -483,7 +569,7 @@ clause is dropped (so the mailbox can't leak)."
         ;; knows the new state shape. A server with no `code-change` clause migrates nothing.
         cc-receive (list `([:$code-change] (~name :$code-change ~state-sym))
                      `([:$suspend ~from ~rf]
-                        (let (~res (gen/%pause ~from ~rf))
+                        (let (~res (gen/%pause ~from ~rf (fn () (~name :$downgrade ~state-sym))))
                           ;; after the wait: a call's function is
                           ;; looked up before its arguments run
                           (~name :$resume ~state-sym ~res))))
@@ -491,6 +577,10 @@ clause is dropped (so the mailbox can't leak)."
         ;; `code-change` clause, and to go on from a pause.
         migration-text (when cc-clause (pr-str cc-clause))
         upgrade-clauses (list `((:$migration _) ~migration-text)
+                          (if back-clause
+                            `((:$downgrade ~(second back-clause)) ~@(rest (rest back-clause)))
+                            `((:$downgrade _)
+                               (/error "it has no `downgrade` clause, the way back from its `code-change`")))
                           `((:$resume ~state-sym ~res)
                              (~@loop (gen/%migrate ~state-sym
                                        ~res ~migration-text
@@ -514,7 +604,7 @@ clause is dropped (so the mailbox can't leak)."
         entry-clause `((~state-sym) (proc/set-label! '~(%def-name name)) (~@loop ~init-expr)))
     ;; Guard typos: every message clause must be cast/call/query/info.
     (if (not (= (+ (count env-clauses) (count info-clauses)) (count msg-clauses)))
-      (error "defserver: every clause must be cast/call/query/defer/info/init/terminate/code-change"))
+      (error "defserver: every clause must be cast/call/query/defer/info/init/terminate/code-change/downgrade"))
     (if doc
       `(defn ~name ~doc ~entry-clause ~serve-clause ~cc-entry-clause ~@upgrade-clauses)
       `(defn ~name ~entry-clause ~serve-clause ~cc-entry-clause ~@upgrade-clauses))))
@@ -578,7 +668,7 @@ clause is dropped (so the mailbox can't leak)."
           ([:$cast payload] (statem-handle handler st [:cast payload]))
           ([:$call from r payload] (statem-handle handler st [:call payload [from r]]))
           ([:$stop] (assoc st :stopped true))
-          ([:$suspend from r] (%migrate st (%pause from r) nil nil))
+          ([:$suspend from r] (%migrate st (%pause from r (fn () st)) nil nil))
           ([:$state-timeout ^generation] (statem-handle handler st [:timeout]))
           ;; A timeout armed in a state since left.
           ([:$state-timeout _] st)

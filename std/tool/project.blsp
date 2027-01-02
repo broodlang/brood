@@ -1062,8 +1062,34 @@ machine: a root holding no project sources has nothing to reload.
   (let (changed (reflect/source-load-order (changed-sources root)))
     (when (not (empty? changed))
       (root-new-modules root changed)
-      (reload-together changed))
+      (reload-together changed
+        (fn (file)
+          (reflect/load file)
+          (note-loaded file))
+        (fn () nil)))
     changed))
+
+(defn reload-sources (sources settle)
+  "Load what some of the project's files held before, without reading or changing them: `sources` is
+`[[path text mtime] …]` in load order, with a nil `text` for a file that was not there, whose names
+go. All or nothing, as `reload-changed`; `settle`, a function of nothing, is called when all is
+loaded and nothing is published yet, and can still raise. The files then count as changed
+(`changed-sources`), so the next `reload-changed` loads them as they are.
+
+    (project/reload-sources [] (fn () nil))   ;=> []"
+  (let (by-path (into {} (map sources (fn ([path text mtime]) [path [text mtime]])))
+        files (into [] (map sources first)))
+    (when (not (empty? files))
+      (reload-together files
+        (fn (file)
+          (let ([text mtime] (get by-path file))
+            (when text (%load-source file text))
+            (def project/*loaded-mtimes*
+              (if text
+                (assoc project/*loaded-mtimes* file mtime)
+                (dissoc project/*loaded-mtimes* file)))))
+        settle))
+    files))
 
 ;; A file added since `setup` is a module no package lists yet, and would load as `later` and not
 ;; `app/later`. The scan reads every source, so it is made only when there is such a file.
@@ -1072,9 +1098,10 @@ machine: a root holding no project sources has nothing to reload.
     (when (and project/*name* (any? files (fn (file) (not (contains? known (path/absolute file))))))
       (project-root-project-rooting root))))
 
-;; Load `files` again as one load: published when the last is done, dropped if one throws. The
+;; Load `files` again, each with `load-one`, as one load: published when the last is done and
+;; `settle` has returned, dropped if one throws. The
 ;; frame does not hold the recorded source positions, so they are put back by hand.
-(defn- reload-together (files)
+(defn- reload-together (files load-one settle)
   (let (before (sites-in files))
     (doseq ([name _site] before) (reflect/set-source-location name nil))
     (try
@@ -1083,10 +1110,10 @@ machine: a root holding no project sources has nothing to reload.
           (doseq (f files)
             ;; the load-time requires belong to the root section, exactly as in
             ;; `load-sources`
-            (binding (*require-parent* "") (reflect/load f))
-            (note-loaded f))
+            (binding (*require-parent* "") (load-one f)))
           (doseq ([name _site] before)
-            (when (nil? (reflect/source-location name)) (reflect/undef name)))))
+            (when (nil? (reflect/source-location name)) (reflect/undef name)))
+          (settle)))
       (catch failure
         (do
           (doseq ([name _site] (sites-in files)) (reflect/set-source-location name nil))

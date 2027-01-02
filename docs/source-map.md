@@ -267,7 +267,7 @@ groups modules under `proc/`, `net/` and `tool/`, but their names stay bare (`ge
 - `proc/agent.blsp` (`agent`) — A process-backed state cell: read or transform a value via message-passing.
 - `proc/application.blsp` (`application`) — An application: a process tree with dependencies, started in order and stopped in reverse (ADR-436).
 - `proc/crash-report.blsp` (`crash-report`) — Crash reports for green processes nobody is watching (ADR-305).
-- `proc/gen.blsp` (`gen`) — The server framework: a server carries one immutable state value through a tail-recursive `receive` loop, and `defserver` declares how it handles each kind of message — CAST (async), CALL (sync), QUERY (sync, read-only), INFO (anything else), plus the `init` / `terminate` / `code-change` lifecycle clauses.
+- `proc/gen.blsp` (`gen`) — The server framework: a server carries one immutable state value through a tail-recursive `receive` loop, and `defserver` declares how it handles each kind of message — CAST (async), CALL (sync), QUERY (sync, read-only), INFO (anything else), plus the `init` / `terminate` / `code-change` / `downgrade` lifecycle clauses.
 - `proc/groups.blsp` (`groups`) — Process groups across a cluster: `join` a process to a named group, and `members` lists the group's processes on every connected node.
 - `proc/names.blsp` (`names`) — A process registry: a key that is any value, held by one process (`:unique`, the default) or by many (`:duplicate`), with a value stored beside each holder.
 - `proc/supervisor.blsp` (`supervisor`) — Process supervision written in Brood over the kernel's spawn / link / trap-exit / receive / exit (ADR-006, ADR-067).

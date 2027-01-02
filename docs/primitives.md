@@ -555,6 +555,7 @@ docstring. `crates/lisp/src/` is the root of every path.
 | `%load-journal-close` | 1 | — |
 | `%load-journal-open` | 0 | — |
 | `%load-module-source` | 1–2 | — |
+| `%load-source` | 2 | `reflect/load` of a path as if the file held the text given |
 | `%load-string` | 1–2 | — |
 | `%scope` | 0 | — |
 

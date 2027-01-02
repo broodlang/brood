@@ -2831,6 +2831,19 @@ raised: that server is in the new code with its old state. What a deploy cannot 
 needing a restart: a changed `project.blsp`, lock file or module of a `:path` dependency, and a module
 whose file is gone.
 
+**Taking it back: `nest deploy NAME --undo`** (ADR-1043). The program loads what the last deploy's files held
+before it, which it kept, and the files on disk stay as they are: the next deploy loads them again. A server
+whose state that deploy changed needs the way back in the code being undone, beside the way there:
+
+```clojure fragment
+  (code-change old {:lines old :total 0})
+  (downgrade new (get new :lines))           ; what the code before this one understands
+```
+
+`downgrade` gets the state as it is now, so what the server learnt since is kept. When a server has no
+such clause, or it raises, or the server is busy for more than a second, nothing is undone. One deploy can
+be taken back, the last. What a deploy did outside the code, a file written or a `defonce`, stays done.
+
 **A call that times out leaves nothing behind.** `gen/call-timeout` mints a fresh
 `(ref)` for the reply and, on the deadline path, **deactivates** it with
 `(%ref-deactivate r)` — the kernel then *drops a later reply carrying that ref at

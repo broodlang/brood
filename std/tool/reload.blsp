@@ -64,6 +64,19 @@ trigger, docs/type-soundness-reload.md).")
       (thunk)
       (%in-package (symbol package) thunk))))
 
+(defn- defined-in (files)
+  "Does the global of a given name come from one of `files`?"
+  (let (wanted (into #{} (map files path/absolute)))
+    (fn (name)
+      (let (site (reflect/source-location name))
+        (and site (contains? wanted (path/absolute (first site))))))))
+
+(defn- load-and-count (files load)
+  (in-package-of files load)
+  ;; Bumped before a server goes on and before any on-reload hook runs, so whoever
+  ;; reads `*code-version*` then sees the new value.
+  (def *code-version* (+ 1 *code-version*)))
+
 (defn publish (files load)
   "Call `load`, which loads the changed `files` again, under their package's context, and bump the
 code generation. The running servers the files define are paused for it and go on in the new code
@@ -72,15 +85,19 @@ they were.
 
     (reload/publish [\"src/greeter.blsp\"] (fn () (system/reload-defs \"src/greeter.blsp\")))
                                              ;~> {:failed [] :late [] :upgraded []}"
-  (let (wanted (into #{} (map files path/absolute)))
-    (gen/upgrade (fn (name)
-                   (let (site (reflect/source-location name))
-                     (and site (contains? wanted (path/absolute (first site))))))
-      (fn ()
-        (in-package-of files load)
-        ;; Bumped before a server goes on and before any on-reload hook runs, so whoever
-        ;; reads `*code-version*` then sees the new value.
-        (def *code-version* (+ 1 *code-version*))))))
+  (gen/upgrade (defined-in files) (fn () (load-and-count files load))))
+
+(defn undo (files load kept)
+  "Take back a `publish` of `files`: `load` loads what they held before it, and the servers go back
+to that code through their `downgrade` clauses (`gen/downgrade`, which says what `load` is given,
+what `kept` is, and when this raises with nothing changed).
+
+    (reload/undo [\"src/greeter.blsp\"]
+      (fn (settle) (project/reload-sources before settle))
+      [])                                    ;~> {:failed [] :late [] :upgraded []}"
+  (gen/downgrade (defined-in files)
+    (fn (settle) (load-and-count files (fn () (load settle))))
+    kept))
 
 (defn reload-file (path)
   "Re-evaluate the top-level definitions of `path` now (`system/reload-defs`), as `publish` does.

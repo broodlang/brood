@@ -250,6 +250,80 @@ fn a_running_program_takes_only_what_passed_the_check() {
     wait_for_state(&project, "7");
 }
 
+/// ADR-1043: the last deploy is taken back, files and servers, and the files on disk stay.
+#[test]
+fn a_deploy_is_taken_back() {
+    let tmp = temp_dir("deploy-undo");
+    let project = project_in(&tmp.path);
+    let source = |name: &str, body: &str| {
+        std::fs::write(project.join("src").join(name), body).unwrap();
+    };
+    let deploy = |rest: &[&str]| {
+        nest(&tmp.path, &project)
+            .args(["deploy", "shop"])
+            .args(rest)
+            .output()
+            .expect("nest deploy")
+    };
+    let _program = Program(
+        nest(&tmp.path, &project)
+            .args(["run", "--name", "shop"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("nest run"),
+    );
+    wait_for_state(&project, "7");
+    let none = deploy(&["--undo"]);
+    assert_eq!(none.status.code(), Some(1), "{}", text(&none));
+    assert!(text(&none).contains("no deploy"), "{}", text(&none));
+
+    // No way back is declared: refused, and the program goes on in the new code.
+    let mapped = AFTER.replace(
+        "(get state :total)",
+        "[:new (get state :total) (later/one)]",
+    );
+    source("later.blsp", "(defmodule later)\n(defn one () 1)\n");
+    source("counter.blsp", &mapped);
+    assert!(deploy(&[]).status.success());
+    wait_for_state(&project, "[:new 7 1]");
+    let refused = deploy(&["--undo"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", text(&refused));
+    assert!(text(&refused).contains("downgrade"), "{}", text(&refused));
+    std::fs::remove_file(project.join("state")).unwrap();
+    wait_for_state(&project, "[:new 7 1]");
+
+    // That deploy brought the clause's file along; this one changes the shape again, with it.
+    let twice = "(defmodule counter)\n\
+        (gen/defserver counter (state)\n\
+          (query :value [:twice state])\n\
+          (code-change old [(get old :total)])\n\
+          (downgrade new {:total (first new)}))\n";
+    source("counter.blsp", twice);
+    source("third.blsp", "(defmodule third)\n(defn three () 3)\n");
+    assert!(deploy(&[]).status.success());
+    wait_for_state(&project, "[:twice [7]]");
+    let undone = deploy(&["--undo"]);
+    assert!(undone.status.success(), "{}", text(&undone));
+    assert!(text(&undone).contains("2 file(s)"), "{}", text(&undone));
+    assert!(text(&undone).contains("1 server(s)"), "{}", text(&undone));
+    wait_for_state(&project, "[:new 7 1]");
+    assert_eq!(
+        std::fs::read_to_string(project.join("src/counter.blsp")).unwrap(),
+        twice
+    );
+
+    // Once: then the same files are there to deploy, and to take back, again.
+    let again = deploy(&["--undo"]);
+    assert_eq!(again.status.code(), Some(1), "{}", text(&again));
+    let deployed = deploy(&[]);
+    assert!(deployed.status.success(), "{}", text(&deployed));
+    assert!(text(&deployed).contains("2 file(s)"), "{}", text(&deployed));
+    wait_for_state(&project, "[:twice [7]]");
+    assert!(deploy(&["--undo"]).status.success());
+    wait_for_state(&project, "[:new 7 1]");
+}
+
 /// KI-470: a save under `--watch src`, of a file whose definer is written `gen/defserver`, said
 /// "reloaded" and either changed nothing or took the running server's own name away.
 #[test]

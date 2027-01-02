@@ -252,8 +252,8 @@ Brood (ADR-322). `(nest/main argv)` runs one and returns its exit code.")
            ;; `--` and hyphens inside it are never read as flags
            :trailing true
            :run (fn (options) (run-eval options))}
-   "deploy" {:about "Load the project's changed files into a program that is running under NAME (see `nest run`), once they pass `nest check`: any warning, or a file saved since the check, and nothing is loaded. Its `defserver` servers are paused for it and go on with their state put through `code-change`. Exits 1 when it did not deploy or a `code-change` raised."
-             :flags {}
+   "deploy" {:about "Load the project's changed files into a program that is running under NAME (see `nest run`), once they pass `nest check`: any warning, or a file saved since the check, and nothing is loaded. Its `defserver` servers are paused for it and go on with their state put through `code-change`. Exits 1 when it did not deploy or a `code-change` raised. `--undo` takes the last deploy back: the program loads what those files held before, and its servers go back through their `downgrade` clauses; the files on disk stay as they are."
+             :flags {"--undo" :bool}
              :positional ["name" nil]
              :arity 1
              :run (fn (options) (run-deploy options))}
@@ -1414,7 +1414,9 @@ so a matching local setup needs no flag."
 (defn- run-deploy (options)
   (let (root (project/find-root (file/cwd)))
     (if (and (require-project "deploy" nil) root)
-      (deploy/run (first (get options :positionals)) root)
+      ((if (get (get options :flags) "--undo") deploy/undo deploy/run)
+        (first (get options :positionals))
+        root)
       2)))
 
 (defn- run-observe (options)

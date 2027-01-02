@@ -40,27 +40,86 @@ those files, and the modules it loaded whose file is gone."
                     (fn (path) (not (= (get checked path) (or (file/mtime path) 0))))))
     (cond
       (not (= root asked-root)) (str "it runs the project in " root ", not " asked-root)
-      (= project/*loaded-mtimes* {}) "it is still starting"
       (not (empty? unchecked)) (str "changed since the check: " (string/join unchecked ", "))
       else nil)))
 
-(defn- answer (root asked-root checked started)
+;; The program's side remembers, as `held`: `:started`, the `restart-files` it started with;
+;; `:texts`, path -> `[text mtime]` of every source as it was loaded, because the files on disk have
+;; moved on by the time anyone wants them back; and `:last`, what undoing the last deploy takes.
+
+(defn- loaded-texts (paths)
+  "`path -> [text mtime]` for those of `paths` that are on disk as this program loaded them."
+  (into {}
+    (seq/keep paths
+      (fn (path)
+        (let (time (file/mtime path))
+          (when (and time (= time (get project/*loaded-mtimes* path)))
+            [path [(file/slurp path) time]]))))))
+
+(defn- source-before (held path)
+  "`[path text mtime]` as `project/reload-sources` takes it: what this program holds of `path`. The
+text is nil for a file it never loaded, and `:unknown` for one saved before it could be read."
+  (let ([text mtime] (or (get (get held :texts) path) [nil nil]))
+    (cond
+      text [path text mtime]
+      (get project/*loaded-mtimes* path) [path :unknown nil]
+      else [path nil nil])))
+
+(defn- label-of (pid) (->string (or (proc/label pid) pid)))
+
+(defn- answer (root asked-root checked held)
+  "`[reply held]`, for a deploy."
   (try
     (let (why-not (refusal root asked-root checked))
       (if why-not
-        [:refused why-not]
-        (let (files (project/changed-sources root)
+        [[:refused why-not] held]
+        (let (files (reflect/source-load-order (project/changed-sources root))
+              before (into [] (map files (fn (path) (source-before held path))))
               report (if (empty? files)
                        {:failed [] :late [] :upgraded []}
-                       (reload/publish files (fn () (project/reload-changed root))))
-              label-of (fn (pid) (->string (or (proc/label pid) pid))))
-          [:deployed
-            {:files files
-             :restart (needs-restart started)
-             :upgraded (count (get report :upgraded))
-             :late (map (get report :late) label-of)
-             :failed (map (get report :failed) (fn ([pid problem]) [(label-of pid) problem]))}])))
-    (catch failure [:refused (error-message failure)])))
+                       (reload/publish files (fn () (project/reload-changed root)))))
+          [[:deployed
+             {:files files
+              :restart (needs-restart (get held :started))
+              :upgraded (count (get report :upgraded))
+              :late (map (get report :late) label-of)
+              :failed (map (get report :failed) (fn ([pid problem]) [(label-of pid) problem]))}]
+            (if (empty? files)
+              held
+              (assoc held
+                :texts (fold (loaded-texts files) (get held :texts) conj)
+                :last {:sources before :kept (map (get report :failed) first)}))])))
+    (catch failure [[:refused (error-message failure)] held])))
+
+(defn- answer-undo (root asked-root held)
+  "`[reply held]`, for taking the last deploy back."
+  (let (last (get held :last)
+        sources (get last :sources)
+        unknown (seq/keep sources (fn ([path text _]) (when (= text :unknown) path))))
+    (cond
+      (not (= root asked-root))
+        [[:refused (str "it runs the project in " root ", not " asked-root)] held]
+      (nil? last) [[:refused "it has taken no deploy that is not undone"] held]
+      (not (empty? unknown))
+        [[:refused (str "what it held before is not known of " (string/join unknown ", "))] held]
+      else
+        (try
+          (let (files (into [] (map sources first))
+                report (reload/undo files
+                         (fn (settle) (project/reload-sources sources settle))
+                         (get last :kept)))
+            [[:undone
+               {:files files
+                :upgraded (count (get report :upgraded))
+                :late (map (get report :late) label-of)}]
+              (assoc held
+                :last nil
+                :texts
+                  (fold sources
+                    (get held :texts)
+                    (fn (texts [path text mtime])
+                      (if text (assoc texts path [text mtime]) (dissoc texts path)))))])
+          (catch failure [[:refused (error-message failure)] held])))))
 
 (defn- serve-loop (root)
   "Answer deploys until the program at `root` has loaded, which `nest run` does after this is
@@ -68,19 +127,24 @@ running and which says what its dependencies are; then go on with what it loaded
   (if (= project/*loaded-mtimes* {})
     (do
       (receive
-        ([:deploy from token asked-root checked]
-          (send from [:deploy-answer token (answer root asked-root checked {})]))
+        ([:deploy from token _ _]
+          (send from [:deploy-answer token [:refused "it is still starting"]]))
+        ([:undo from token _] (send from [:deploy-answer token [:refused "it is still starting"]]))
         (_ nil)
         (after 100 nil))
       (serve-loop root))
-    (serve-loaded root (restart-files root))))
+    (serve-loaded root
+      {:started (restart-files root) :texts (loaded-texts (project/source-files root)) :last nil})))
 
-(defn- serve-loaded (root started)
-  (receive
-    ([:deploy from token asked-root checked]
-      (send from [:deploy-answer token (answer root asked-root checked started)]))
-    (_ nil))
-  (serve-loaded root started))
+(defn- serve-loaded (root held)
+  (let ([reply-to token [reply next]] (receive
+                                        ([:deploy from token asked-root checked]
+                                          [from token (answer root asked-root checked held)])
+                                        ([:undo from token asked-root]
+                                          [from token (answer-undo root asked-root held)])
+                                        (_ [nil nil [nil held]])))
+    (when reply-to (send reply-to [:deploy-answer token reply]))
+    (serve-loaded root next)))
 
 (defn serve (root)
   "Answer `nest deploy` for the project at `root` from this runtime, which must be a node
@@ -91,10 +155,10 @@ running and which says what its dependencies are; then go on with what it loaded
     (proc/register :deploy pid)
     pid))
 
-(defn- ask (spec root checked)
+(defn- ask (spec request)
   (node/start (str "deploy-" (rand/token 6)))
   (try
-    (ask-peer (node/connect spec) root checked)
+    (ask-peer (node/connect spec) request)
     (catch failure
       [:refused
         (str "cannot reach "
@@ -105,10 +169,11 @@ running and which says what its dependencies are; then go on with what it loaded
           spec
           "` running?")])))
 
-(defn- ask-peer (peer root checked)
+(defn- ask-peer (peer request)
+  ;; `request` makes the message of this process's pid and the answer's token
   (let (token (ref))
     (node/monitor peer)
-    (send {:name :deploy :node peer} [:deploy (self) token root checked])
+    (send {:name :deploy :node peer} (request (self) token))
     (receive
       ([:deploy-answer ^token reply] reply)
       ([:nodedown _] [:refused "the program ended"])
@@ -134,7 +199,37 @@ running and which says what its dependencies are; then go on with what it loaded
     (doseq (label (get report :late))
       (io/puts "  busy, on the new code when it is done:" label))
     (doseq ([label problem] (get report :failed))
-      (io/puts "  code-change failed, state kept:" label "—" problem :to *err*))))
+      (io/puts "  code-change failed, state kept:" label "—" problem :to *err*))
+    (when (not (empty? (get report :failed)))
+      (io/puts (str "nest deploy: `nest deploy " spec " --undo` goes back to the code before")
+        :to *err*))))
+
+(defn- print-busy (report)
+  (doseq (label (get report :late))
+    (io/puts "  busy, on that code when it is done:" label)))
+
+(defn undo (spec root)
+  "Take back the last deploy of the project at `root` into the program running as node `spec`: it
+loads what the files held before, and its servers' states go back through their `downgrade`
+clauses. The files on disk stay as they are. Prints what happened and answers the exit code: 0, or
+1 when the program refused, which leaves everything as it was.
+
+    (deploy/undo \"shop\" \"/path/to/proj\")   ;~> 0"
+  (match (ask spec (fn (me token) [:undo me token root]))
+    ([:refused reason] (do (io/puts "nest deploy: not undone:" reason :to *err*) 1))
+    ([:undone report]
+      (do
+        (io/puts "nest deploy:"
+          spec
+          "is back on"
+          (count (get report :files))
+          "file(s) as they were before its last deploy,"
+          (get report :upgraded)
+          "server(s) with them")
+        (doseq (path (get report :files)) (io/puts " " path))
+        (print-busy report)
+        (io/puts "nest deploy: the files on disk are as you left them; the next deploy loads them")
+        0))))
 
 (defn run (spec root)
   "Check the project at `root` and, when nothing gates, load its changed files into the program
@@ -148,6 +243,6 @@ or the program refused or a server's `code-change` raised.
       (do
         (io/puts "nest deploy: not deployed:" warnings "warning(s)" :to *err*)
         1)
-      (match (ask spec root checked)
+      (match (ask spec (fn (me token) [:deploy me token root checked]))
         ([:refused reason] (do (io/puts "nest deploy: not deployed:" reason :to *err*) 1))
         ([:deployed report] (do (print-report spec report) (if (empty? (get report :failed)) 0 1)))))))
