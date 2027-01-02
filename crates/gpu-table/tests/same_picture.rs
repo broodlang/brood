@@ -436,6 +436,7 @@ impl Kernel for Painter {
             b"no vertices" => self.draw_of(device, queue, 0..0, 0..24),
             b"no indices" => self.draw_of(device, queue, 0..48, 0..0),
             b"whole" => self.draw_of(device, queue, 0..48, 0..24),
+            b"rays" => gpu.answer(&Answer::Bytes(met(device, queue))),
             b"panics" => panic!("the painter slipped"),
             b"outside" => {
                 let _ = device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -444,6 +445,156 @@ impl Kernel for Painter {
         }
         Ok(())
     }
+}
+
+/// Eight rays down a row, at a triangle that stands in the scene twice and at a box beside them: for each what
+/// it met, the instance's own number and how far off, all from the card's hardware.
+const RAYS: &str = "enable wgpu_ray_query;
+@group(0) @binding(0) var scene: acceleration_structure;
+@group(0) @binding(1) var<storage, read_write> met: array<vec4<u32>, 8>;
+@compute @workgroup_size(8) fn ask(@builtin(global_invocation_id) id: vec3<u32>) {
+    var query: ray_query;
+    let from_here = vec3<f32>(f32(id.x) + 0.25, 0.25, 0.0);
+    rayQueryInitialize(&query, scene, RayDesc(0u, 0xffu, 0.0, 100.0, from_here, vec3<f32>(0.0, 0.0, 1.0)));
+    while (rayQueryProceed(&query)) {
+        let candidate = rayQueryGetCandidateIntersection(&query);
+        if (candidate.kind == RAY_QUERY_INTERSECTION_AABB) { rayQueryGenerateIntersection(&query, 9.0); }
+    }
+    let found = rayQueryGetCommittedIntersection(&query);
+    met[id.x] = vec4<u32>(found.kind, found.instance_custom_data, u32(round(found.t)), 1u);
+}";
+
+/// What the rays of [`RAYS`] meet.
+fn met(device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<u8> {
+    let input = |numbers: &[f32]| {
+        let contents: Vec<u8> = numbers
+            .iter()
+            .flat_map(|number| number.to_le_bytes())
+            .collect();
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: None,
+            contents: &contents,
+            usage: wgpu::BufferUsages::BLAS_INPUT,
+        })
+    };
+    let blas = |sizes| {
+        device.create_blas(
+            &wgpu::CreateBlasDescriptor {
+                label: Some("a shape"),
+                flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+                update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+            },
+            sizes,
+        )
+    };
+    let corners = input(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0]);
+    let triangle_size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: 3,
+        index_format: None,
+        index_count: None,
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let triangle = blas(wgpu::BlasGeometrySizeDescriptors::Triangles {
+        descriptors: vec![triangle_size.clone()],
+    });
+    let ends = input(&[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+    let box_size = wgpu::BlasAABBGeometrySizeDescriptor {
+        primitive_count: 1,
+        flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+    };
+    let solid_box = blas(wgpu::BlasGeometrySizeDescriptors::AABBs {
+        descriptors: vec![box_size.clone()],
+    });
+    let mut scene = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("a scene"),
+        max_instances: 5,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+    // (one place left empty between them, and one after them)
+    for (place, blas, across, away, number) in [
+        (0, &triangle, 1.0, 5.0, 11),
+        (2, &triangle, 4.0, 7.0, 22),
+        (3, &solid_box, 6.0, 8.0, 33),
+    ] {
+        scene[place] = Some(wgpu::TlasInstance::new(
+            blas,
+            [
+                1.0, 0.0, 0.0, across, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, away,
+            ],
+            number,
+            0xff,
+            0,
+            wgpu::AccelerationStructureInstanceFlags::empty(),
+        ));
+    }
+    let found = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 128,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let pipeline = compute(device, RAYS, "ask");
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: scene.as_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: found.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures(
+        &[
+            wgpu::BlasBuildEntry {
+                blas: &triangle,
+                geometry: wgpu::BlasGeometries::TriangleGeometries(vec![
+                    wgpu::BlasTriangleGeometry {
+                        size: &triangle_size,
+                        vertex_buffer: &corners,
+                        first_vertex: 0,
+                        vertex_stride: 12,
+                        index_buffer: None,
+                        first_index: None,
+                        transform_buffer: None,
+                        transform_buffer_offset: None,
+                    },
+                ]),
+            },
+            wgpu::BlasBuildEntry {
+                blas: &solid_box,
+                geometry: wgpu::BlasGeometries::AabbGeometries(vec![wgpu::BlasAabbGeometry {
+                    size: &box_size,
+                    stride: 24,
+                    aabb_buffer: &ends,
+                    primitive_offset: 0,
+                }]),
+            },
+        ],
+        [&scene],
+    );
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: 128,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    encoder.copy_buffer_to_buffer(&found, 0, &read, 0, 128);
+    queue.submit([encoder.finish()]);
+    read_back(device, &read)
 }
 
 fn compute(device: &wgpu::Device, source: &str, entry: &str) -> wgpu::ComputePipeline {
@@ -560,8 +711,33 @@ impl Trial {
     fn new() -> Option<Trial> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&Default::default())).ok()?;
+        Trial::on(&adapter, &Default::default())
+    }
+
+    /// On the first card here with hardware for rays.
+    fn with_rays() -> Option<Trial> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let rays = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+        pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()))
+            .iter()
+            .filter(|adapter| adapter.features().contains(rays))
+            .find_map(|adapter| {
+                Trial::on(
+                    adapter,
+                    &wgpu::DeviceDescriptor {
+                        required_features: rays,
+                        required_limits: wgpu::Limits::default()
+                            .using_minimum_supported_acceleration_structure_values(),
+                        // SAFETY: a test's own small scene, built and asked as wgpu describes it.
+                        experimental_features: unsafe { wgpu::ExperimentalFeatures::enabled() },
+                        ..Default::default()
+                    },
+                )
+            })
+    }
+
+    fn on(adapter: &wgpu::Adapter, asked: &wgpu::DeviceDescriptor<'_>) -> Option<Trial> {
+        let (device, queue) = pollster::block_on(adapter.request_device(asked)).ok()?;
         let host = Box::new(Host::new(device.clone(), queue.clone(), None));
         let table = Box::new(host.table());
         Some(Trial {
@@ -650,6 +826,60 @@ fn a_painter_draws_the_same_picture_over_the_table() {
             "another picture"
         );
     }
+}
+
+/// (A card without the hardware is no failure even where a GPU is required: many have none.)
+#[test]
+fn rays_meet_the_same_things_over_the_table() {
+    let Some(mut trial) = Trial::with_rays() else {
+        eprintln!("skipped: no card here has hardware for rays");
+        return;
+    };
+    let direct = met(&trial.device, &trial.queue);
+    let numbers: Vec<u32> = direct
+        .chunks(4)
+        .map(|bytes| u32::from_le_bytes(bytes.try_into().expect("four bytes")))
+        .collect();
+    let found: Vec<[u32; 2]> = numbers
+        .chunks(4)
+        .map(|ray| {
+            if ray[0] == 0 {
+                [0, 0]
+            } else {
+                [ray[1], ray[2]]
+            }
+        })
+        .collect();
+    let nothing = [0, 0];
+    let expected = [
+        nothing,
+        [11, 5],
+        nothing,
+        nothing,
+        [22, 7],
+        nothing,
+        [33, 9],
+        nothing,
+    ];
+    assert_eq!(found, expected);
+    trial.frame(b"paint", &[]).expect("a first frame");
+    let kept = trial.host.count();
+    for _ in 0..2 {
+        let frame = trial.frame(b"rays", &[]).expect("the rays are asked");
+        assert_eq!(
+            frame.answered,
+            Some(Answer::Bytes(direct.clone()).written())
+        );
+    }
+    assert_eq!(trial.host.count(), kept, "what was built is let go");
+}
+
+/// Without the feature the frame fails with a reason, and the next one draws.
+#[test]
+fn rays_asked_of_a_device_without_them_fail_the_frame_alone() {
+    let Some(mut trial) = trial() else { return };
+    trial.frame(b"rays", &[]).expect_err("a failed frame");
+    trial.frame(b"paint", &[]).expect("the next frame draws");
 }
 
 #[test]

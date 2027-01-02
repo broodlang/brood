@@ -6011,3 +6011,6 @@ decimal took 89 ns and takes 44, a get took about 205 and takes 139, both as for
 
 **2027-01-02: `gui/kernel` holds no worker while it waits (ADR-1049).** Only the calling process waits for the window's thread; a game that sent its models from
 many processes at once stopped every other process. **An error out of `proc/offload` or `io/read-line` is the error that was raised (KI-517)**, not `[:error map]`.
+
+**2027-01-02: a package's library asks the card's own hardware what a ray meets (ADR-1050).** A window's device has wgpu's ray queries where the card has them, and the table carries the shapes and
+scenes they are asked of. Its version stays 3: no library has to be rebuilt.

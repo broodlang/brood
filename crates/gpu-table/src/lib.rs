@@ -25,7 +25,9 @@ pub mod guest;
 pub mod host;
 
 /// What a library and brood must agree on: raised with any change to [`Table`], a message, or the
-/// wgpu version whose types the messages are.
+/// wgpu version whose types the messages are. A message added at the end of its enum, and sent only
+/// where the device has the feature it is for, changes nothing a built library knows, and raises
+/// nothing: the structures rays are asked of came so.
 pub const VERSION: u32 = 3;
 
 /// A vertex or index range's size that stands for all that is left of the buffer. (0 is a range
@@ -167,6 +169,13 @@ pub enum Make {
         stage: Stage,
     },
     Encoder(Label),
+    /// Triangles or boxes for rays to be asked of ([`wgt::Features::EXPERIMENTAL_RAY_QUERY`]).
+    Blas {
+        blas: wgt::CreateBlasDescriptor<Label>,
+        sizes: wgt::BlasGeometrySizeDescriptors,
+    },
+    /// Where such stand in a scene.
+    Tlas(wgt::CreateTlasDescriptor<Label>),
 }
 
 /// What a bind group binds.
@@ -179,6 +188,7 @@ pub enum Bound {
     },
     Sampler(Handle),
     View(Handle),
+    Tlas(Handle),
 }
 
 /// A shader's entry point and its settings.
@@ -273,6 +283,55 @@ pub enum Command {
     },
     PushGroup(String),
     PopGroup,
+    /// Build what rays are asked of, the scenes after what stands in them.
+    BuildStructures {
+        blases: Vec<(Handle, Geometries)>,
+        tlases: Vec<Placed>,
+    },
+}
+
+/// What a [`Make::Blas`] is built of.
+#[derive(Debug, Serialize, Deserialize)]
+pub enum Geometries {
+    Triangles(Vec<Triangles>),
+    Boxes(Vec<Boxes>),
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Triangles {
+    pub size: wgt::BlasTriangleGeometrySizeDescriptor,
+    pub vertices: Handle,
+    pub first_vertex: u32,
+    pub stride: u64,
+    pub indices: Option<Handle>,
+    pub first_index: Option<u32>,
+    pub transform: Option<Handle>,
+    pub transform_offset: Option<u64>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Boxes {
+    pub size: wgt::BlasAABBGeometrySizeDescriptor,
+    pub stride: u64,
+    pub boxes: Handle,
+    pub offset: u32,
+}
+
+/// A [`Make::Tlas`] and what stands in it, from its first place to the last one ever written.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Placed {
+    pub tlas: Handle,
+    pub instances: Vec<Option<Instance>>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Instance {
+    pub blas: Handle,
+    pub transform: [f32; 12],
+    pub custom_data: u32,
+    pub mask: u8,
+    pub intersection_index: u32,
+    pub flags: wgt::AccelerationStructureInstanceFlags,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
