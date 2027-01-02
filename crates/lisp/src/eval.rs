@@ -961,7 +961,7 @@ pub(crate) fn unbound_error(heap: &Heap, sym: Symbol) -> LispError {
     ));
     // A construct an LLM reached for from another Lisp that Brood doesn't have —
     // point at the Brood way (`set!` → process, `loop` → tail recursion, …).
-    if let Some(hint) = foreign_construct_hint(&name) {
+    if let Some(hint) = unbound_construct_hint(&name) {
         return e.with_hint(hint);
     }
     // The post-ADR-065 footgun: a bare name that exists only as `mod/name`
@@ -995,6 +995,15 @@ pub(crate) fn unbound_error(heap: &Heap, sym: Symbol) -> LispError {
     }
 }
 
+/// [`foreign_construct_hint`] for a name as an unbound reference spells it: one written bare
+/// inside a module is reported as `mod/name`, and `brakes/loop` is the same mistake as `loop`.
+pub(crate) fn unbound_construct_hint(name: &str) -> Option<&'static str> {
+    foreign_construct_hint(name).or_else(|| {
+        name.rsplit_once('/')
+            .and_then(|(_, bare)| foreign_construct_hint(bare))
+    })
+}
+
 /// Guidance for a name an LLM reaches for out of Clojure/Scheme/Common-Lisp
 /// muscle memory that Brood deliberately doesn't have — surfaced as a hint on
 /// both the unbound *error* (runtime) and the advisory checker's unbound
@@ -1020,10 +1029,10 @@ pub(crate) fn foreign_construct_hint(name: &str) -> Option<&'static str> {
              stack) or, for evolving state, a process (spawn/receive)."
         }
         "loop" | "recur" => {
-            "Brood has no `loop`/`recur` — it has proper tail calls, so recursion is \
-             just calling a name. For a local loop use `letrec`: `(letrec (go (fn (i) \
-             … (go …))) (go 0))`; or call a `defn` by its own name. A tail self-call \
-             is O(1) stack."
+            "Brood has no `loop`/`recur` — it has proper tail calls, so a loop is a \
+             function that calls itself by name, in O(1) stack. A local one is a named \
+             `fn`, called where it stands: `((fn go (i) (if (= i 0) i (go (- i 1)))) 10)`; \
+             a `defn` calls its own name. For a fixed count, `fold` over a `range`."
         }
         "transient" | "persistent!" | "conj!" | "assoc!" | "disj!" | "pop!" => {
             "Brood collections are persistent and immutable — there are no \
