@@ -773,6 +773,13 @@ family of per-type functions. ADR-250 through ADR-253 carry the decisions.
 
 **Still open:**
 
+- [ ] **Waiting processes: what comes before a priority (ADR-1048)** — in this order:
+      1. a native call that waits for the window (`gui/kernel`, `gui/capture`) holds its worker; one such call on each
+         worker stops every process. Confirm it with a stack sample of a game that loads, then let the worker go on.
+      2. a process woken by a running one waits behind it while other workers are idle (`:apart`, ADR-1003, is the way
+         round it). Measure how often that costs a frame, then tell an idle worker sooner.
+      3. a race at 2, 4 and 8 threads, background work on and off. Its frame times decide whether a process can say
+         it is `low`.
 - [ ] **Large-project scaling at 3k-line files** — `docs/large-project-scaling.md` (2026-09-21):
       items 1 and 2 DONE the same day (ADR-380: the module index is a per-file cache, a warm
       `nest run` opens no source file, 3.0 s → 0.15 s; ADR-382 / KI-179: the check cache had

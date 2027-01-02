@@ -6003,3 +6003,6 @@ game sodium, whose step is 16 cars, each a map of some 74 fields.
 **2027-01-01: a name bound before its module is loaded is not lost in a released program (KI-515).** `load_section_entries` keeps an already defined data global (`reserve`), and looked it up with
 `env_get`, which answers with the value of a `binding` in force: the definition was skipped. It asks `global_beneath_bindings` now. Found by a game whose packed version died while loading. `defonce`
 asks `bound?`, which sees a `binding` too: not changed.
+
+**2027-01-02: a process cannot say that it can wait, and why not yet (ADR-1048).** Erlang's `low` is the shape if it comes. What was measured points elsewhere first:
+a native call that waits for the window holds its worker, and a woken process can wait while other cores are idle. The open steps are in ROADMAP's list.
