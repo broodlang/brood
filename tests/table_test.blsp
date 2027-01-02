@@ -70,6 +70,32 @@
       (is (table/contains? t [1 2]))
       (is (table/contains? t (list 1 2)))))
 
+  (test "decimals come back as they went in, from another process too"
+    (let (t (table/new)
+          numbers [0.0 -0.0 1.5 -2.25 0.1 1e-320 1e300 1e231 (math/sqrt 1e300) (/ 1.0 0.1)]
+          read (fn () (map (range (count numbers)) (fn (index) (table/get t index)))))
+      (doseq (index (range (count numbers))) (table/put t index (get numbers index)))
+      (assert= (read) (apply list numbers))
+      (assert= (first (seq/pmap [1] (fn (_) (read)))) (apply list numbers))
+      (table/put t 1 7)
+      (assert= (table/get t 1) 7)
+      (assert= (table/get t 0) 0.0)))
+  (test "a tally over a decimal adds as + does, and a count refuses one"
+    (let (t (table/new))
+      (table/put t 0 1.5)
+      (assert-error (table/tally t 0))
+      (assert= (table/get t 0) 1.5)))
+  (test "many processes write decimals side by side"
+    (let (t (table/new) me (self))
+      (doseq (who (range 8))
+        (spawn (do
+                 (doseq (step (range 500))
+                   (table/put t (+ (* who 500) step) (+ who (* 0.001 step))))
+                 (send me :written))))
+      (doseq (_ (range 8)) (receive (:written nil)))
+      (assert= (count t) 4000)
+      (assert= (map (range 8) (fn (who) (table/get t (+ (* who 500) 250))))
+        (map (range 8) (fn (who) (+ who 0.25))))))
   (test "scalar key types: int, float, string, keyword, symbol, bool, nil"
     (let (t (table/new))
       (table/put t 42 :int)

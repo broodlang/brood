@@ -112,11 +112,20 @@ type StoreMap = HashMap<u64, Bucket, std::hash::BuildHasherDefault<IdentityHashe
 //   2             TRUE
 //   3             FALSE
 //   5             MOVED  (migration sentinel — see the protocol on `Store`)
-//   ..​.100 (bit 2) an int: value = (word as i64) >> 3  (61-bit two's complement)
+//   ..​.100        an int: value = (word as i64) >> 3  (61-bit two's complement)
+//   any other     a float: see `float_word`
 //
 // Ints outside ±2^60 don't fit the tagged word and migrate the table to the
 // hashed representation (they round-trip fine there); every hot dense workload
 // (marks, flags, counters, ids) lives comfortably in 61 bits.
+//
+// A float is 64 bits and the word has 61 for it. The three it lacks are the top of the
+// exponent: eight values, of which seven have a tag of their own, and the eighth (2^769 and
+// up, the infinities, NaN) is left out. With the tags of EMPTY, NIL, TRUE, FALSE and MOVED
+// one payload each is taken, 0, so 0 is made the payload of a number
+// nobody stores (1.3e-231 and a last bit, say), and the
+// infinities and NaN take the places of four more: denormals under 3e-323. What is left out
+// migrates the table, as a large int does.
 
 pub(crate) const SLOT_EMPTY: u64 = 0;
 pub(crate) const SLOT_NIL: u64 = 1;
@@ -124,6 +133,52 @@ pub(crate) const SLOT_TRUE: u64 = 2;
 pub(crate) const SLOT_FALSE: u64 = 3;
 pub(crate) const SLOT_MOVED: u64 = 5;
 pub(crate) const INT_TAG: u64 = 0b100;
+
+const TAG_MASK: u64 = 0b111;
+
+/// The slot tag of a float by the top three bits of its exponent, and back. 8 is none.
+const FLOAT_TAG_OF: [u64; 8] = [0, 1, 2, 6, 7, 5, 3, 8];
+const FLOAT_TOP_OF: [u64; 8] = [0, 1, 2, 6, 8, 5, 3, 4];
+
+/// A float's sign, and its low 60 bits: what of it a word keeps beside the tag.
+const SIGN: u64 = 1 << 63;
+const LOW_60: u64 = (1 << 60) - 1;
+
+/// The floats with no tag that are kept all the same, and the bits each is stored as.
+const FLOATS_APART: [(u64, u64); 4] = [
+    (f64::INFINITY.to_bits(), 2),
+    (f64::NEG_INFINITY.to_bits(), 3),
+    (0x7FF8 << 48, 4), // NaN
+    (0xFFF8 << 48, 5), // NaN as x86 makes one
+];
+
+/// The slot word of a float, exact to its last bit, or `None` for one that has none (above).
+#[inline]
+fn float_word(number: f64) -> Option<u64> {
+    let mut bits = number.to_bits();
+    let mut tag = FLOAT_TAG_OF[(bits >> 60 & 7) as usize];
+    if tag == 8 {
+        bits = FLOATS_APART.iter().find(|apart| apart.0 == bits)?.1;
+        tag = 0;
+    } else if (2..=5).contains(&bits) {
+        return None;
+    }
+    let payload = ((bits & SIGN) >> 3 | (bits & LOW_60)) ^ 1;
+    (payload != 0).then_some(payload << 3 | tag)
+}
+
+/// The float of a word [`float_word`] made.
+#[inline]
+fn word_float(word: u64) -> f64 {
+    let payload = word >> 3 ^ 1;
+    let bits = (payload & 1 << 60) << 3
+        | FLOAT_TOP_OF[(word & TAG_MASK) as usize] << 60
+        | (payload & LOW_60);
+    if (2..=5).contains(&bits) {
+        return f64::from_bits(FLOATS_APART[bits as usize - 2].0);
+    }
+    f64::from_bits(bits)
+}
 
 /// Encode a value into a dense slot word, or `None` when it needs the hashed
 /// representation (non-scalar, or an int outside the 61-bit tagged range).
@@ -136,6 +191,7 @@ fn slot_enc(v: Value) -> Option<u64> {
         Value::Int(n) if (-(1i64 << 60)..(1i64 << 60)).contains(&n) => {
             Some(((n as u64) << 3) | INT_TAG)
         }
+        Value::Float(number) => float_word(number),
         _ => None,
     }
 }
@@ -150,9 +206,10 @@ fn slot_dec(s: u64) -> Option<Value> {
         SLOT_NIL => Some(Value::Nil),
         SLOT_TRUE => Some(Value::Bool(true)),
         SLOT_FALSE => Some(Value::Bool(false)),
+        _ if s & TAG_MASK == INT_TAG => Some(Value::int((s as i64) >> 3)),
         _ => {
-            debug_assert!(s & INT_TAG != 0, "slot_dec on a MOVED/invalid word");
-            Some(Value::int((s as i64) >> 3))
+            debug_assert!(s != SLOT_MOVED, "slot_dec on a MOVED word");
+            Some(Value::float(word_float(s)))
         }
     }
 }
@@ -164,7 +221,8 @@ fn slot_to_message(s: u64) -> Option<Message> {
         SLOT_NIL => Some(Message::Nil),
         SLOT_TRUE => Some(Message::Bool(true)),
         SLOT_FALSE => Some(Message::Bool(false)),
-        _ => Some(Message::Int((s as i64) >> 3)),
+        _ if s & TAG_MASK == INT_TAG => Some(Message::Int((s as i64) >> 3)),
+        _ => Some(Message::Float(word_float(s))),
     }
 }
 
@@ -1132,7 +1190,7 @@ fn incr_int(
             let (cur_int, was_empty) = match cur {
                 SLOT_EMPTY => (0i64, true),
                 SLOT_MOVED => break, // migration in flight → hashed path
-                s if s & INT_TAG != 0 => ((s as i64) >> 3, false),
+                s if s & TAG_MASK == INT_TAG => ((s as i64) >> 3, false),
                 _ => return Ok(Err(IncrMiss::NotInt)),
             };
             let Some(next) = cur_int.checked_add(delta) else {
@@ -1359,6 +1417,87 @@ mod tests {
                 "table {id}: the dropped store holds a map again"
             );
             assert!(!store.dense.load(Ordering::SeqCst));
+        }
+    }
+
+    /// Every float a slot keeps comes back to the last bit, and no word of one is another
+    /// value's or a sentinel's. Each exponent is met, with mantissas at both ends and between.
+    #[test]
+    fn a_float_keeps_every_bit_in_a_slot() {
+        let mut kept = 0;
+        for exponent in 0..2048u64 {
+            for mantissa in [
+                0,
+                1,
+                2,
+                3,
+                4,
+                5,
+                6,
+                0x5_5555_5555_5555,
+                (1 << 51),
+                (1 << 52) - 1,
+            ] {
+                for sign in [0, SIGN] {
+                    let bits = sign | exponent << 52 | mantissa;
+                    let Some(word) = float_word(f64::from_bits(bits)) else {
+                        let huge = exponent >= 0x700;
+                        // one number a tag has payload 0, which is a sentinel's
+                        let taken = bits & !(0b111 << 60) == 1;
+                        assert!(huge || taken || bits <= 5, "{bits:#x} has no word");
+                        continue;
+                    };
+                    kept += 1;
+                    let sentinels = [SLOT_EMPTY, SLOT_NIL, SLOT_TRUE, SLOT_FALSE, SLOT_MOVED];
+                    assert!(!sentinels.contains(&word), "{bits:#x} is a sentinel");
+                    assert_ne!(word & TAG_MASK, INT_TAG, "{bits:#x} is an int");
+                    assert_eq!(
+                        word_float(word).to_bits(),
+                        bits,
+                        "{bits:#x} came back changed"
+                    );
+                }
+            }
+        }
+        assert!(kept > 35_000, "{kept}");
+        for common in [
+            0.0,
+            -0.0,
+            1.5,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+            1e-300,
+            1e231,
+        ] {
+            assert!(float_word(common).is_some(), "{common} has no word");
+        }
+    }
+
+    /// A table of decimals stays in its lock-free slots, and one a slot cannot hold moves it.
+    #[test]
+    fn a_table_of_floats_stays_dense() {
+        let mut heap = Heap::new();
+        let id = create();
+        let dense = |id| lookup(id).expect("live table").dense.load(Ordering::SeqCst);
+        for key in 0..100 {
+            put(
+                &mut heap,
+                id,
+                Value::int(key),
+                Value::float(key as f64 * 0.1),
+            )
+            .expect("put");
+        }
+        assert!(dense(id));
+        put(&mut heap, id, Value::int(7), Value::float(1e300)).expect("put");
+        assert!(!dense(id));
+        for (key, expected) in [(7, 1e300), (8, 0.8), (99, 99.0 * 0.1)] {
+            let found = get(&mut heap, id, Value::int(key), Value::nil()).expect("get");
+            assert!(
+                matches!(found, Value::Float(number) if number == expected),
+                "{key}"
+            );
         }
     }
 }
