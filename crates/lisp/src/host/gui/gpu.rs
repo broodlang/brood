@@ -214,6 +214,9 @@ pub struct GpuWindow {
     /// to the card. Without it a headless loop handed the card a frame a tick however long each
     /// took, the queue grew, and a kernel's read-backs came back for one frame in forty.
     in_flight: Option<wgpu::SubmissionIndex>,
+    /// The window's frames handed to the card that it has not finished. A window the compositor
+    /// does not pace asks before it paints ([`GpuWindow::card_is_behind`]).
+    on_card: std::sync::Arc<std::sync::atomic::AtomicU32>,
     /// The last paint was skipped because the swapchain had no image in time (`Timeout`),
     /// not because the window is hidden: the frame is still owed, so the window asks for
     /// another paint ([`GpuWindow::take_retry`]). An occluded window owes nothing.
@@ -310,6 +313,12 @@ fn paced_by_compositor(frames_in_flight: u32) -> bool {
     frames_in_flight == 1
 }
 
+/// Whether the next paint of a window with `frames_in_flight` waits for the card, which has
+/// `on_card` of its frames to finish (ADR-1046).
+fn held_for_the_card(on_card: u32, frames_in_flight: u32) -> bool {
+    !paced_by_compositor(frames_in_flight) && on_card >= frames_in_flight
+}
+
 /// Whether a quad at `(x, y)` sized `w x h` could put any pixel inside a `fw x fh`
 /// viewport.
 ///
@@ -341,6 +350,28 @@ impl GpuWindow {
             }
             self.configured = (w, h);
         }
+    }
+
+    /// Whether the card still has as many frames of this window as it may have under way, so that
+    /// a paint now would stand in the acquire until it finished one: a frame long, on the thread
+    /// every window's input comes in on (ADR-1046). Asks the card, waiting for nothing. A device
+    /// that is lost is never behind: the paint finds out.
+    pub(crate) fn card_is_behind(&self) -> bool {
+        let waiting = || self.on_card.load(std::sync::atomic::Ordering::Acquire);
+        let frames_in_flight = self.config.desired_maximum_frame_latency;
+        held_for_the_card(waiting(), frames_in_flight)
+            && self.device.poll(wgpu::PollType::Poll).is_ok()
+            && held_for_the_card(waiting(), frames_in_flight)
+    }
+
+    /// Count the frame just submitted as on the card until the card has finished it.
+    fn count_on_card(&self) {
+        use std::sync::atomic::Ordering;
+        self.on_card.fetch_add(1, Ordering::AcqRel);
+        let on_card = self.on_card.clone();
+        self.queue.on_submitted_work_done(move || {
+            on_card.fetch_sub(1, Ordering::AcqRel);
+        });
     }
 
     /// Whether the last skipped paint is still owed (`retry`), clearing it: a frame skipped
@@ -993,6 +1024,8 @@ impl GpuWindow {
         let submitted = self.queue.submit(std::iter::once(encoder.finish()));
         if matches!(self.target, Target::Offscreen { .. }) {
             self.in_flight = submitted;
+        } else {
+            self.count_on_card();
         }
         let t_submit = std::time::Instant::now();
         // (the pipelines this frame made, kept on disk for the next run: `pipeline_cache`)

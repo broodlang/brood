@@ -222,6 +222,8 @@ pub(super) fn build_window(
         wheel_streak: 0,
         scroll_next_tick: Instant::now(),
         particles_next: None,
+        #[cfg(feature = "gui-gpu")]
+        waits_for_card: false,
         frame_period: period,
         frame_period_at: Instant::now(),
         refresh_millihertz: Arc::new(AtomicU32::new(millihertz.unwrap_or(0))),

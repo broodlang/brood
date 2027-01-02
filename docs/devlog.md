@@ -5981,3 +5981,5 @@ passed over, as editors add their own.
 **2027-01-02: `nest check --explain` (ADR-1044).** Under each finding about a type: who declares what was wanted, and how the value got the type it has, back through names and calls.
 
 **2027-01-02: a call of an ability's op has the type of the impl it runs (ADR-1045).** `(area (square 2))` is an int where `area` is declared a number, and an op with no declared result is no longer read as anything. The last open point of the type review.
+
+**2027-01-02: a window with two frames under way takes input while the card works (ADR-1046).** With `:frames-in-flight 2` the paint waited in the swapchain's acquire, on the thread every window's input comes in on: at 100 ms a frame, a key reached the program after 68 ms and the screen after 494. The paint is now put off until the card has finished a frame: 2 and 371 ms, with as many frames a second. A window with one frame in flight never waited. Measured with a compositor of its own (mutter without a shell) and a program pressing the keys.

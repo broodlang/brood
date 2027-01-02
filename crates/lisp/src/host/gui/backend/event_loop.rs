@@ -1062,6 +1062,15 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                 if !w.drawn && !w.shown {
                     return;
                 }
+                // The card has all the frames it may: painted once it has finished one, and
+                // input is taken meanwhile (ADR-1046).
+                #[cfg(feature = "gui-gpu")]
+                if let Backend::Gpu(gpu) = &w.backend {
+                    w.waits_for_card = gpu.card_is_behind();
+                    if w.waits_for_card {
+                        return;
+                    }
+                }
                 let _sg = crate::core::heap::stall_guard("gui-paint");
                 let paint_start = Instant::now();
                 w.renderer.caret_hidden = w
@@ -1219,6 +1228,18 @@ impl ApplicationHandler<UserEvent> for GuiApp {
                     w.window.request_redraw();
                 } else {
                     next_wakeup = Some(next_wakeup.map_or(due, |t| t.min(due)));
+                }
+            }
+            #[cfg(feature = "gui-gpu")]
+            if w.waits_for_card
+                && let Backend::Gpu(gpu) = &w.backend
+            {
+                if gpu.card_is_behind() {
+                    let due = now + CARD_RECHECK;
+                    next_wakeup = Some(next_wakeup.map_or(due, |t| t.min(due)));
+                } else {
+                    w.waits_for_card = false;
+                    w.window.request_redraw();
                 }
             }
             if let Some(due) = busy_cursor(w, now) {

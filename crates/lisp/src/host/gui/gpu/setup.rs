@@ -515,6 +515,7 @@ impl GpuWindow {
             config,
             configured: (w, h),
             in_flight: None,
+            on_card: Default::default(),
             retry: false,
             timeouts: 0,
             skipped: None,

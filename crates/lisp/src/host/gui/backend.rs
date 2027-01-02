@@ -675,6 +675,10 @@ struct Win {
     /// When to repaint next for the particles in flight (`[:emitter …]`): they move between
     /// frames, so the window repaints on its own, once a refresh of its monitor, while any live.
     particles_next: Option<Instant>,
+    /// A paint waits for the card to finish a frame (`GpuWindow::card_is_behind`):
+    /// `about_to_wait` asks again every [`CARD_RECHECK`] and then has the window painted.
+    #[cfg(feature = "gui-gpu")]
+    waits_for_card: bool,
     /// How long one refresh of the monitor the window is on lasts (`period_of`): the step
     /// of everything the window animates by itself — a kinetic coast, particles — so each
     /// refresh shows exactly one step, on a 60 Hz panel and a 144 Hz one alike. Re-read by a
@@ -749,6 +753,11 @@ struct Win {
 /// anyway (ADR-440). Long enough that a Brood app's first draw normally lands inside
 /// it; short enough that a slow one still gets a window promptly.
 const SHOW_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How often a window whose paint waits for the card asks whether it has finished a frame
+/// (ADR-1046): the most such a paint begins late by.
+#[cfg(feature = "gui-gpu")]
+const CARD_RECHECK: Duration = Duration::from_millis(1);
 
 /// How many input-to-present samples a window keeps for `gui-latency`.
 const LATENCY_SAMPLES: usize = 64;

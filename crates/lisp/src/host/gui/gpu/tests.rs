@@ -416,6 +416,15 @@ fn one_frame_in_flight_waits_for_the_compositor_and_two_do_not() {
     assert!(!paced_by_compositor(2));
 }
 
+/// ADR-1046: with two frames in flight, a third paint is held while the card has both. A window
+/// the compositor paces is never held: its frame callback comes after the card is done.
+#[test]
+fn a_third_frame_is_held_while_the_card_has_two() {
+    let held = |on_card, frames_in_flight| held_for_the_card(on_card, frames_in_flight);
+    assert_eq!([held(0, 2), held(1, 2), held(2, 2)], [false, false, true]);
+    assert!(!held(1, 1));
+}
+
 /// A window with two frames in flight is not paced by the compositor's frame callback, so by
 /// default its swapchain must be the one that waits for a refresh: FIFO, never MAILBOX, whose
 /// acquire does not block and which let a game drawing once a `[:presented]` run as fast as
