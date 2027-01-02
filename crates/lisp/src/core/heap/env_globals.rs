@@ -185,6 +185,12 @@ impl Heap {
         None
     }
 
+    /// The global `sym` itself, whatever a `binding` in force has it mean: for who asks whether
+    /// a name is DEFINED. A bound value is the running code's for a while and no definition.
+    pub(crate) fn global_beneath_bindings(&self, sym: Symbol) -> Option<Value> {
+        self.global_lookup_cached(sym)
+    }
+
     /// Read the `k`-th captured lexical (`#3` lexical addressing). Fast path: when the
     /// captured env is a **flat frame** whose `vars[k]` is exactly `name` — the VM-built
     /// closure's snapshot, the common case — return it by direct index, no symbol scan or

@@ -1146,6 +1146,23 @@ fn an_old_generation_of_dead_large_vectors_is_compacted_on_its_bytes() {
     }
 }
 
+/// What a process is said to hold is what stopping it would give back: a blob that many strings
+/// are, and a buffer that many vectors look into, count once. Counted for each, the process
+/// stopped under memory pressure was whichever had read one large file most often.
+#[test]
+fn a_footprint_counts_shared_memory_once() {
+    const BLOB: usize = 1 << 20;
+    let mut heap = Heap::new();
+    let empty = heap.footprint();
+    let made = crate::core::blob::SharedBlob::from_owned_bytes(vec![7u8; BLOB]);
+    for _ in 0..100 {
+        heap.alloc_bytes(Arc::clone(&made));
+    }
+    let held = heap.footprint() - empty;
+    assert!(held >= BLOB, "the blob counts: {held}");
+    assert!(held < 2 * BLOB, "and counts once: {held}");
+}
+
 /// The nursery's byte budget after one collection of a heap whose one root is a 96 MiB byte
 /// blob — held by the heap alone (`Owned`), also held outside it (`Shared`, as a global's
 /// blob is held by the runtime), or no blob at all (`None`).

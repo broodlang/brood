@@ -1117,6 +1117,19 @@ impl Heap {
         }
     }
 
+    /// [`map_get_inline`](Self::map_get_inline) for a keyword key with its hash known: the
+    /// same rule for every kind of collection (`brood_rt_map_get_named`).
+    #[inline]
+    pub fn map_get_named_inline(&self, coll: Value, name: Symbol, hash: u64) -> Option<Value> {
+        match coll {
+            Value::Map(mid) => Some(self.map_get_named(mid, name, hash).unwrap_or(Value::nil())),
+            Value::Record { fields, .. } => self
+                .map_get_named(fields, name, hash)
+                .filter(|value| !matches!(value, Value::Nil)),
+            other => self.map_get_inline(other, Value::keyword(name)),
+        }
+    }
+
     /// `(get coll k default)` — the 3-arity twin of [`Self::map_get_inline`], and exactly
     /// `get`'s own arm: a map answers the stored value (a stored `nil` included), or `default`
     /// when the key is absent; a record answers a field it holds (non-nil) and declines its
