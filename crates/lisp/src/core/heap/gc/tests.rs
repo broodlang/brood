@@ -1161,6 +1161,21 @@ fn a_footprint_counts_shared_memory_once() {
     let held = heap.footprint() - empty;
     assert!(held >= BLOB, "the blob counts: {held}");
     assert!(held < 2 * BLOB, "and counts once: {held}");
+
+    const LENGTH: usize = 1 << 14;
+    let mut heap = Heap::new();
+    let empty = heap.footprint();
+    let mut longest = heap.alloc_vector(vec![Value::int(7); LENGTH]);
+    for _ in 0..100 {
+        let Value::Vector(id) = longest else {
+            panic!("an appended vector is a vector")
+        };
+        longest = heap.vector_append(id, &[Value::int(8)]);
+    }
+    let buffer = LENGTH * std::mem::size_of::<Value>();
+    let held = heap.footprint() - empty;
+    assert!(held >= buffer, "the buffer counts: {held}");
+    assert!(held < 5 * buffer, "and counts once: {held}");
 }
 
 /// The nursery's byte budget after one collection of a heap whose one root is a 96 MiB byte
