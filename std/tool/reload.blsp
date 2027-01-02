@@ -33,6 +33,11 @@ trigger, docs/type-soundness-reload.md).")
 ;; the cost is one stat per quarter-second per watched file — negligible.
 (def- *poll-ms* 250)
 
+;; How long a changed file must stay as it is before it is loaded, in ms. Most editors and
+;; `file/spit` empty a file and then write it; loaded in between, it defines nothing, and the
+;; running program loses every name the file gave it.
+(def- *settle-ms* 50)
+
 ;; How often a directory watcher re-scans for newly-added files, in ms. Longer
 ;; than the per-file poll because new files are much rarer than edits; one
 ;; list-dir per second per watched directory is invisible.
@@ -114,6 +119,28 @@ Raises when the file does not load — a caller that keeps running (a watcher) c
     (doseq ([pid problem] (get report :failed))
       (io/puts "[reload] code-change failed, state kept:" (pr-str pid) "—" problem))))
 
+(defn- settled-mtime (path)
+  ;; The mtime of `path` once its date and size are the same at two looks `*settle-ms*`
+  ;; apart; nil when it is gone.
+  (let (before [(file/mtime path) (file/size path)])
+    (proc/sleep *settle-ms*)
+    (if (= before [(file/mtime path) (file/size path)])
+      (first before)
+      (settled-mtime path))))
+
+(defn- load-changed (path on-reload)
+  (try
+    (do
+      (let (report (reload-file path))
+        (io/puts "[reload]" path)
+        (print-upgrade report))
+      (when on-reload
+        (try
+          (on-reload path)
+          (catch e (io/puts "[reload] on-reload failed:" path "—" (error-message e))))))
+    (catch e
+      (io/puts "[reload] failed:" path "—" (error-message e)))))
+
 ;; The per-file watcher loop. Tail-recursive on (path, last-seen-mtime); a nil mtime is a
 ;; file already reported missing, so its return counts as a change.
 ;; Each tick:
@@ -121,7 +148,8 @@ Raises when the file does not load — a caller that keeps running (a watcher) c
 ;;   - if it vanished, complain once and keep polling (the editor may be
 ;;     mid-rename);
 ;;   - if mtime unchanged, sleep and recur;
-;;   - else `system/reload-defs` it — re-evaluate only the top-level *definitions*
+;;   - else wait for the save to be over (`settled-mtime`);
+;;   - then `system/reload-defs` it — re-evaluate only the top-level *definitions*
 ;;     (def, defn, defmacro, defmodule, …), not side-effecting calls. This
 ;;     is the difference between hot-reload and re-launch: a watched file
 ;;     containing both `(defn main-loop …)` and `(main-loop 0)` would, with
@@ -134,7 +162,7 @@ Raises when the file does not load — a caller that keeps running (a watcher) c
 ;;
 ;;     Errors from a partial-write race (incomplete syntax, half-saved
 ;;     file) are caught so a broken save doesn't kill the watcher; we
-;;     still advance `last` to `now` so we don't busy-retry the same
+;;     still advance `last` to the date it had so we don't busy-retry the same
 ;;     broken state every poll.
 ;;
 ;;     `on-reload`, when given, runs after a *successful* `system/reload-defs` (not
@@ -154,20 +182,13 @@ Raises when the file does not load — a caller that keeps running (a watcher) c
           (proc/sleep *poll-ms*)
           (reload-loop path last on-reload))
       else
-        (do
-          (try
+        (let (settled (settled-mtime path))
+          (if (nil? settled)
+            (reload-loop path last on-reload)
             (do
-              (let (report (reload-file path))
-                (io/puts "[reload]" path)
-                (print-upgrade report))
-              (when on-reload
-                (try
-                  (on-reload path)
-                  (catch e (io/puts "[reload] on-reload failed:" path "—" (error-message e))))))
-            (catch e
-              (io/puts "[reload] failed:" path "—" (error-message e))))
-          (proc/sleep *poll-ms*)
-          (reload-loop path now on-reload)))))
+              (load-changed path on-reload)
+              (proc/sleep *poll-ms*)
+              (reload-loop path settled on-reload)))))))
 
 ;; Recursive .blsp collector. Returns a flat list of paths (relative to the
 ;; original `dir` argument). Mirrors the walk in std/tool/project.blsp; lives here

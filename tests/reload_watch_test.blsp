@@ -92,6 +92,28 @@
         (assert= 2 (reflect/eval 'rwt-back))
         (assert= :once (receive (:rwt-reloaded :again) (after 0 :once)))))))
 
+(describe "on-change: a save is a file emptied, then written"
+  :isolated (test "the program keeps its definitions while the file is empty"
+    (let (dir (temp-dir "brood-reload-")
+          path (path/join dir "torn.blsp")
+          settle reload/*settle-ms*)
+      (file/mkdir dir)
+      (file/spit path "(def rwt-torn 1)\n")
+      (reflect/load path)
+      (file/set-mtime path 1577836800000)
+      (with-out-str
+        (try
+          (do
+            ;; long enough that the empty file below is always seen and never settled
+            (def reload/*settle-ms* 2000)
+            (on-change path)
+            (file/spit path "")
+            (proc/sleep (* 3 reload/*poll-ms*))
+            (assert= 1 (reflect/eval 'rwt-torn))
+            (file/spit path "(def rwt-torn 2)\n")
+            (is (reload-watch-test-wait (fn () (= (reflect/eval 'rwt-torn) 2)) 15000)))
+          (finally (def reload/*settle-ms* settle)))))))
+
 (describe "on-change: the directory walk"
   (test "a symlinked directory is not entered, so a cycle watches each file once"
     (let (d (temp-dir "brood-reload-")

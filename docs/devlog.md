@@ -6011,3 +6011,6 @@ decimal took 89 ns and takes 44, a get took about 205 and takes 139, both as for
 
 **2027-01-02: `gui/kernel` holds no worker while it waits (ADR-1049).** Only the calling process waits for the window's thread; a game that sent its models from
 many processes at once stopped every other process. **An error out of `proc/offload` or `io/read-line` is the error that was raised (KI-517)**, not `[:error map]`.
+
+**2027-01-02: the file watcher waits for a save to be over (KI-518).** It loaded a file that was emptied and not yet written, and the running program lost the file's names until the next look.
+A changed file is loaded once its date and size are the same at two looks 50 ms apart. Guard: `tests/reload_watch_test.blsp` holds a file empty, and fails with CI's message without the wait.
