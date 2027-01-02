@@ -587,10 +587,31 @@ fn refuse_software(adapter: &wgpu::Adapter) -> Result<(), String> {
 const KERNEL_SAMPLED_TEXTURES: u32 = 18;
 const KERNEL_STORAGE_BUFFERS: u32 = 10;
 
-/// The device and queue on `adapter`: dual-source blending where it has it.
+/// The device and queue on `adapter`, with its hardware for rays where it has such. A driver that says it has
+/// it and then gives no device with it loses a kernel its rays, and no window.
 pub(super) fn request_device(
     adapter: &wgpu::Adapter,
 ) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let rays = wgpu::Features::EXPERIMENTAL_RAY_QUERY;
+    if adapter.features().contains(rays)
+        && let Ok(device) = request_device_with(adapter, rays)
+    {
+        return Ok(device);
+    }
+    request_device_with(adapter, wgpu::Features::empty())
+}
+
+/// The device and queue on `adapter`: `rays` (wgpu's ray queries, or nothing), and dual-source blending
+/// where it has it.
+fn request_device_with(
+    adapter: &wgpu::Adapter,
+    rays: wgpu::Features,
+) -> Result<(wgpu::Device, wgpu::Queue), String> {
+    let least = if rays.is_empty() {
+        wgpu::Limits::default()
+    } else {
+        wgpu::Limits::default().using_minimum_supported_acceleration_structure_values()
+    };
     pollster::block_on(
         adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("brood gui"),
@@ -611,6 +632,8 @@ pub(super) fn request_device(
             // and the block-compressed picture formats where it has them (every desktop card, and Apple's
             // since the M1): a kernel's pictures in a quarter of the memory
             | (adapter.features() & wgpu::Features::TEXTURE_COMPRESSION_BC)
+            // and a compute shader that asks the card's own hardware what a ray meets
+            | rays
             // and a pipeline cache where it has one (Vulkan): the pipelines' compiled code kept
             // on disk between runs, so a new build's first frame is not every pipeline compiled
             // from nothing (`pipeline_cache`)
@@ -641,9 +664,15 @@ pub(super) fn request_device(
                         wgpu::Limits::default().max_storage_buffers_per_shader_stage,
                         KERNEL_STORAGE_BUFFERS,
                     ),
-                ..wgpu::Limits::default()
+                ..least
             },
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            experimental_features: if rays.is_empty() {
+                wgpu::ExperimentalFeatures::disabled()
+            } else {
+                // SAFETY: what wgpu calls experimental here is the ray queries alone, used by no shader of
+                // brood's own; a kernel's that does is native code's, which can do worse (ADR-987).
+                unsafe { wgpu::ExperimentalFeatures::enabled() }
+            },
             // The card's memory taken in blocks of 8 MB, growing to 64, and not of 128 to 256: what is left
             // of the last ones is held and used by nobody, 100 to 165 MB more in a game of 1.6 GB.
             memory_hints: wgpu::MemoryHints::MemoryUsage,

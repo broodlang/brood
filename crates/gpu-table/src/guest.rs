@@ -1,8 +1,8 @@
 //! The package's side: `wgpu`'s own types over the host's [`Table`], and the [`Kernel`] a library
 //! exports with [`export!`](crate::export).
 //!
-//! What no part of the table carries (surfaces, render bundles, ray tracing, indirect draws) fails
-//! the frame with its name.
+//! What no part of the table carries (surfaces, render bundles, ray tracing pipelines, indirect draws)
+//! fails the frame with its name. Ray queries it does carry, where the device's features have them.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
@@ -324,6 +324,15 @@ impl TextureViewInterface for Kept {}
 impl SamplerInterface for Kept {}
 impl BindGroupLayoutInterface for Kept {}
 impl BindGroupInterface for Kept {}
+impl TlasInterface for Kept {}
+impl BlasInterface for Kept {
+    fn prepare_compact_async(&self, _: BlasCompactCallback) {
+        outside("compaction of what rays are asked of")
+    }
+    fn ready_for_compaction(&self) -> bool {
+        false
+    }
+}
 impl PipelineLayoutInterface for Kept {}
 impl CommandBufferInterface for Commands {}
 impl QuerySetInterface for QuerySet {
@@ -574,6 +583,9 @@ impl DeviceInterface for OverDevice {
                     wgpu::BindingResource::TextureView(view) => {
                         Bound::View(handle(view.as_custom()))
                     }
+                    wgpu::BindingResource::AccelerationStructure(tlas) => {
+                        Bound::Tlas(handle(tlas.as_custom()))
+                    }
                     _ => outside("arrays of bindings"),
                 };
                 (entry.binding, bound)
@@ -701,13 +713,21 @@ impl DeviceInterface for OverDevice {
     }
     fn create_blas(
         &self,
-        _: &wgpu::CreateBlasDescriptor<'_>,
-        _: wgpu::BlasGeometrySizeDescriptors,
+        asked: &wgpu::CreateBlasDescriptor<'_>,
+        sizes: wgpu::BlasGeometrySizeDescriptors,
     ) -> (Option<u64>, DispatchBlas) {
-        outside("ray tracing")
+        let made = self.host.make(&Make::Blas {
+            blas: asked.map_label(|text| label(*text)),
+            sizes,
+        });
+        // (its address on the card, which only a scene built by hand names, stays the host's)
+        (None, DispatchBlas::custom(made))
     }
-    fn create_tlas(&self, _: &wgpu::CreateTlasDescriptor<'_>) -> DispatchTlas {
-        outside("ray tracing")
+    fn create_tlas(&self, asked: &wgpu::CreateTlasDescriptor<'_>) -> DispatchTlas {
+        DispatchTlas::custom(
+            self.host
+                .make(&Make::Tlas(asked.map_label(|text| label(*text)))),
+        )
     }
     fn create_sampler(&self, asked: &wgpu::SamplerDescriptor<'_>) -> DispatchSampler {
         DispatchSampler::custom(
@@ -845,7 +865,7 @@ impl QueueInterface for OverQueue {
         outside("submission's callback")
     }
     fn compact_blas(&self, _: &DispatchBlas) -> (Option<u64>, DispatchBlas) {
-        outside("ray tracing")
+        outside("compaction of what rays are asked of")
     }
     fn present(&self, _: &DispatchSurfaceOutputDetail) {
         outside("surfaces")
@@ -865,6 +885,62 @@ fn copied_buffer(place: &wgpu::TexelCopyBufferInfo<'_>) -> wgt::TexelCopyBufferI
     wgt::TexelCopyBufferInfo {
         buffer: buffer(place.buffer.as_custom()),
         layout: place.layout,
+    }
+}
+
+fn geometries(asked: &wgpu::BlasGeometries<'_>) -> Geometries {
+    match asked {
+        wgpu::BlasGeometries::TriangleGeometries(triangles) => Geometries::Triangles(
+            triangles
+                .iter()
+                .map(|triangles| Triangles {
+                    size: triangles.size.clone(),
+                    vertices: buffer(triangles.vertex_buffer.as_custom()),
+                    first_vertex: triangles.first_vertex,
+                    stride: triangles.vertex_stride,
+                    indices: triangles
+                        .index_buffer
+                        .map(|indices| buffer(indices.as_custom())),
+                    first_index: triangles.first_index,
+                    transform: triangles
+                        .transform_buffer
+                        .map(|transform| buffer(transform.as_custom())),
+                    transform_offset: triangles.transform_buffer_offset,
+                })
+                .collect(),
+        ),
+        wgpu::BlasGeometries::AabbGeometries(boxes) => Geometries::Boxes(
+            boxes
+                .iter()
+                .map(|boxes| Boxes {
+                    size: boxes.size.clone(),
+                    stride: boxes.stride,
+                    boxes: buffer(boxes.aabb_buffer.as_custom()),
+                    offset: boxes.primitive_offset,
+                })
+                .collect(),
+        ),
+    }
+}
+
+/// `tlas` with the places that were ever written, which is as far as wgpu itself builds.
+fn placed(tlas: &wgpu::Tlas) -> Placed {
+    let written = tlas.lowest_unmodified() as usize;
+    Placed {
+        tlas: handle(tlas.as_custom()),
+        instances: tlas.get()[..written]
+            .iter()
+            .map(|instance| {
+                instance.as_ref().map(|instance| Instance {
+                    blas: handle(instance.blas_as_custom()),
+                    transform: instance.transform,
+                    custom_data: instance.custom_data,
+                    mask: instance.mask,
+                    intersection_index: instance.intersection_index,
+                    flags: instance.flags,
+                })
+            })
+            .collect(),
     }
 }
 
@@ -1061,10 +1137,15 @@ impl CommandEncoderInterface for Encoder {
     }
     fn build_acceleration_structures<'a>(
         &self,
-        _: &mut dyn Iterator<Item = &'a wgpu::BlasBuildEntry<'a>>,
-        _: &mut dyn Iterator<Item = &'a wgpu::Tlas>,
+        blases: &mut dyn Iterator<Item = &'a wgpu::BlasBuildEntry<'a>>,
+        tlases: &mut dyn Iterator<Item = &'a wgpu::Tlas>,
     ) {
-        outside("ray tracing")
+        self.command(&Command::BuildStructures {
+            blases: blases
+                .map(|entry| (handle(entry.blas.as_custom()), geometries(&entry.geometry)))
+                .collect(),
+            tlases: tlases.map(placed).collect(),
+        });
     }
     fn transition_resources<'a>(
         &mut self,

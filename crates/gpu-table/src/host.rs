@@ -27,6 +27,8 @@ enum Thing {
     ComputePipeline(wgpu::ComputePipeline),
     Encoder(wgpu::CommandEncoder),
     Commands(wgpu::CommandBuffer),
+    Blas(wgpu::Blas),
+    Tlas(wgpu::Tlas),
     Read(#[allow(dead_code, reason = "held for the memory it maps")] wgpu::BufferView),
     Write(#[allow(dead_code, reason = "held for the memory it maps")] wgpu::BufferViewMut),
     Bytes(#[allow(dead_code, reason = "held for its memory")] Vec<u8>),
@@ -48,6 +50,8 @@ impl Thing {
             Thing::ComputePipeline(_) => "a compute pipeline",
             Thing::Encoder(_) => "an encoder",
             Thing::Commands(_) => "a command buffer",
+            Thing::Blas(_) => "a shape rays are asked of",
+            Thing::Tlas(_) => "a scene rays are asked of",
             Thing::Read(_) | Thing::Write(_) => "a mapped range",
             Thing::Bytes(_) => "an answer",
         }
@@ -152,6 +156,8 @@ named! {
     query_set: QuerySet -> wgpu::QuerySet, "a query set";
     group_layout: GroupLayout -> wgpu::BindGroupLayout, "a bind group layout";
     pipeline_layout: PipelineLayout -> wgpu::PipelineLayout, "a pipeline layout";
+    blas: Blas -> wgpu::Blas, "a shape rays are asked of";
+    tlas: Tlas -> wgpu::Tlas, "a scene rays are asked of";
 }
 
 /// What a kernel's frame left.
@@ -367,6 +373,25 @@ impl Host {
                 said_if_large(&texture);
                 return Ok(self.kept().things.put(Thing::Texture(texture)));
             }
+            Make::Blas { blas, sizes } => {
+                let made = self.roomed(|| {
+                    self.device
+                        .create_blas(&blas.map_label(|label| label.as_deref()), sizes)
+                });
+                let blas = made.map_err(|why| format!("a shape rays are asked of: {why}"))?;
+                return Ok(self.kept().things.put(Thing::Blas(blas)));
+            }
+            Make::Tlas(tlas) => {
+                let places = tlas.max_instances;
+                let made = self.roomed(|| {
+                    self.device
+                        .create_tlas(&tlas.map_label(|label| label.as_deref()))
+                });
+                let tlas = made.map_err(|why| {
+                    format!("a scene of {places} places rays are asked of: {why}")
+                })?;
+                return Ok(self.kept().things.put(Thing::Tlas(tlas)));
+            }
             other => other,
         };
         let device = &self.device;
@@ -444,6 +469,7 @@ impl Host {
                             Bound::View(view) => {
                                 wgpu::BindingResource::TextureView(kept.view(view)?)
                             }
+                            Bound::Tlas(tlas) => kept.tlas(tlas)?.as_binding(),
                         };
                         Ok(wgpu::BindGroupEntry { binding, resource })
                     })
@@ -457,7 +483,9 @@ impl Host {
             Make::DrawPipeline(_)
             | Make::ComputePipeline { .. }
             | Make::Buffer(_)
-            | Make::Texture(_) => {
+            | Make::Texture(_)
+            | Make::Blas { .. }
+            | Make::Tlas(_) => {
                 unreachable!("made above")
             }
             Make::Encoder(label) => Thing::Encoder(device.create_command_encoder(
@@ -698,6 +726,65 @@ impl Kept {
         })
     }
 
+    fn geometries<'a>(&'a self, asked: &'a Geometries) -> Answer<wgpu::BlasGeometries<'a>> {
+        let named = |buffer: Option<Handle>| buffer.map(|buffer| self.buffer(buffer)).transpose();
+        Ok(match asked {
+            Geometries::Triangles(triangles) => wgpu::BlasGeometries::TriangleGeometries(
+                triangles
+                    .iter()
+                    .map(|triangles| {
+                        Ok(wgpu::BlasTriangleGeometry {
+                            size: &triangles.size,
+                            vertex_buffer: self.buffer(triangles.vertices)?,
+                            first_vertex: triangles.first_vertex,
+                            vertex_stride: triangles.stride,
+                            index_buffer: named(triangles.indices)?,
+                            first_index: triangles.first_index,
+                            transform_buffer: named(triangles.transform)?,
+                            transform_buffer_offset: triangles.transform_offset,
+                        })
+                    })
+                    .collect::<Answer<_>>()?,
+            ),
+            Geometries::Boxes(boxes) => wgpu::BlasGeometries::AabbGeometries(
+                boxes
+                    .iter()
+                    .map(|boxes| {
+                        Ok(wgpu::BlasAabbGeometry {
+                            size: &boxes.size,
+                            stride: boxes.stride,
+                            aabb_buffer: self.buffer(boxes.boxes)?,
+                            primitive_offset: boxes.offset,
+                        })
+                    })
+                    .collect::<Answer<_>>()?,
+            ),
+        })
+    }
+
+    /// The scene `asked` names, with what stands in it as the library says. (wgpu keeps that beside the
+    /// scene's own handle, so a copy of it holds this build's, and the one kept here none.)
+    fn placed(&self, asked: &Placed) -> Answer<wgpu::Tlas> {
+        let mut tlas = self.tlas(asked.tlas)?.clone();
+        let places = tlas
+            .get_mut_slice(0..asked.instances.len())
+            .ok_or("more stands in a scene than it has places")?;
+        for (place, instance) in places.iter_mut().zip(&asked.instances) {
+            *place = match instance {
+                Some(instance) => Some(wgpu::TlasInstance::new(
+                    self.blas(instance.blas)?,
+                    instance.transform,
+                    instance.custom_data,
+                    instance.mask,
+                    instance.intersection_index,
+                    instance.flags,
+                )),
+                None => None,
+            };
+        }
+        Ok(tlas)
+    }
+
     fn command(&self, encoder: &mut wgpu::CommandEncoder, asked: &Command) -> Answer<()> {
         match asked {
             Command::CopyBuffer { from, to, size } => encoder.copy_buffer_to_buffer(
@@ -746,6 +833,22 @@ impl Kept {
             ),
             Command::PushGroup(label) => encoder.push_debug_group(label),
             Command::PopGroup => encoder.pop_debug_group(),
+            Command::BuildStructures { blases, tlases } => {
+                let blases = blases
+                    .iter()
+                    .map(|(blas, geometry)| {
+                        Ok(wgpu::BlasBuildEntry {
+                            blas: self.blas(*blas)?,
+                            geometry: self.geometries(geometry)?,
+                        })
+                    })
+                    .collect::<Answer<Vec<_>>>()?;
+                let tlases = tlases
+                    .iter()
+                    .map(|tlas| self.placed(tlas))
+                    .collect::<Answer<Vec<_>>>()?;
+                encoder.build_acceleration_structures(&blases, &tlases);
+            }
         }
         Ok(())
     }

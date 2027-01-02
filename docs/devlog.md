@@ -6014,3 +6014,6 @@ many processes at once stopped every other process. **An error out of `proc/offl
 
 **2027-01-02: the file watcher waits for a save to be over (KI-518).** It loaded a file that was emptied and not yet written, and the running program lost the file's names until the next look.
 A changed file is loaded once its date and size are the same at two looks 50 ms apart. Guard: `tests/reload_watch_test.blsp` holds a file empty, and fails with CI's message without the wait.
+
+**2027-01-02: a package's library asks the card's own hardware what a ray meets (ADR-1050).** A window's device has wgpu's ray queries where the card has them, and the table carries the shapes and
+scenes they are asked of. Its version stays 3: no library has to be rebuilt.
