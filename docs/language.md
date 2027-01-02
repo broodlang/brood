@@ -250,6 +250,10 @@ How it behaves, and why it's safe:
   `table/get` returns a **fresh copy** into the caller. So no two processes ever alias
   a stored value, and the store is invisible to the garbage
   collector — it can't corrupt across a collection.
+- **Whole-number keys from 0 to about 8 million are the quick ones**, with a number, `true`, `false` or `nil` under
+  each: those are read and written with no lock, from any number of processes at once. Any other key or value moves
+  the whole table to a map behind a lock (so does a number past 2^60 or about 3e231), and it stays there. Nothing
+  else about the table changes (ADR-1047).
 - **Keys are structural**, identical to map keys (`[1 2]`, `:k`, `"s"`, `42` all
   work).
 - **`table/incr` is atomic** — a lock-held read-modify-write, so concurrent counters

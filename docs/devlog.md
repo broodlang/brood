@@ -6003,3 +6003,6 @@ game sodium, whose step is 16 cars, each a map of some 74 fields.
 **2027-01-01: a name bound before its module is loaded is not lost in a released program (KI-515).** `load_section_entries` keeps an already defined data global (`reserve`), and looked it up with
 `env_get`, which answers with the value of a `binding` in force: the definition was skipped. It asks `global_beneath_bindings` now. Found by a game whose packed version died while loading. `defonce`
 asks `bound?`, which sees a `binding` too: not changed.
+
+**2027-01-02: a decimal stays in a table's lock-free slots (ADR-1047).** The first one moved the table to a map behind a lock. On whklat a put of a
+decimal took 89 ns and takes 44, a get took about 205 and takes 139, both as for a whole number; six processes reading at once no longer wait for each other.
